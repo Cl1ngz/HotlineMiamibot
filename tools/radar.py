@@ -43,7 +43,7 @@ from core.memory import (
 from core.path import CELL, middle  # noqa: E402
 from core.shelf import Shelf  # noqa: E402
 from core.stairs import find_car, find_stairs  # noqa: E402
-from core.walls import can_see, real_walls, wall_lines  # noqa: E402
+from core.walls import can_see, real_walls, wall_lines, wall_pieces  # noqa: E402
 from core.weapons import find_goals, find_weapons, load_names  # noqa: E402
 
 SIZE = 420  # the map part, in pixels
@@ -132,7 +132,7 @@ def look():
     now = time.monotonic()
     if now - floor["walls_at"] > WALLS_EVERY:
         floor["walls"] = real_walls(shelf, records, shelf.cards)
-        floor["lines"] = wall_lines([xy for xy, box in floor["walls"]])
+        floor["lines"] = wall_lines(wall_pieces(floor["walls"]))
         floor["walls_at"] = now
     if now - floor["scan_at"] > SCAN_EVERY:
         floor["enemy_cards"] = {

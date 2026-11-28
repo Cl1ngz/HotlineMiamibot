@@ -45,6 +45,16 @@ def real_walls(mem, records, cards=None):
     return found
 
 
+def wall_pieces(walls):
+    """The x, y of the real wall pieces in real_walls() - not the sofas, beds and tables of the same layer. A wall's
+    box starts at its own x, y (192,128 -> 192, 128, 199, 159), a sofa's lies around it (-4, -8, 5, 7 from it).
+    Only walls make lines: you and the gunmen see and shoot over a bed (the logs: a shotgun guy 36 away in the
+    same room was "behind a wall" - the bot didn't swing, waited by him, he shot it)."""
+    return [
+        xy for xy, box in walls if abs(box[0] - xy[0]) < 1 and abs(box[1] - xy[1]) < 1
+    ]
+
+
 def signed(value):
     """read_u32 can't give minus numbers: -4 comes out as 4294967292 (0xFFFFFFFC). This turns it back into -4.
     Sofas' and your boxes need it: they're counted from your middle (-4 = 4 to the left).

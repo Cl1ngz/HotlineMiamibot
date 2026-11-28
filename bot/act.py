@@ -58,6 +58,15 @@ DOOR_SWING = 30
 IDLE_CLICK_AFTER = 1.5
 IDLE_CLICK_EVERY = 0.5
 GRAB_COOLDOWN = 0.5  # after a right click: +0xA0 changes a moment later, and a 2nd click would THROW the weapon
+# empty hands: the next press sooner - a press that took a weapon shows in your hand ~0.17 s after it (the logs),
+# so by then a 2nd one can't throw it. A press from GRAB_EMPTY that took nothing doesn't hold up the one up close
+# (the logs: 0.35 s standing on a golf club, waiting out GRAB_COOLDOWN)
+EMPTY_REGRAB = 0.3
+# not moving this long by a weapon we want (pushing at a counter, a wall's edge between): press from GRAB_STUCK,
+# a weapon in hand too (a swap) - the game takes it from further than the bot can walk to (the logs: an M16 26
+# away behind a counter, 6 s of pushing, one press by hand took it). Too far, a weapon in hand flies away
+GRAB_STUCK_AFTER = 0.5
+GRAB_STUCK = 30
 # the game executes on the PRESS of SPACE, not while held - so short taps, often (the enemy can be
 # finished ~0.4 s after he falls, a tap comes within EXEC_EVERY)
 EXEC_TAP = 0.05
@@ -170,8 +179,16 @@ def act(plan, eyes, hands, now):
             and (not eyes.behind_door or far < DOOR_SWING)
         ):
             start_swing(hands, eyes, now)
+    # by a weapon we want: where you stand since when - you don't move closer: a counter, a wall's edge
+    if plan.grab is None or math.dist(eyes.you, hands.stood_at) > MOVED_A_BIT:
+        hands.stood_at, hands.stood_since = eyes.you, now
     # empty hands: press from further - too far the press does nothing (with a weapon in hand it'd THROW it)
-    reach = GRAB_EMPTY if eyes.hand in EMPTY_HANDS else GRAB_REACH
+    if now - hands.stood_since > GRAB_STUCK_AFTER:
+        reach = GRAB_STUCK
+    elif eyes.hand in EMPTY_HANDS:
+        reach = GRAB_EMPTY
+    else:
+        reach = GRAB_REACH
     if plan.grab is not None and (
         math.dist(plan.grab, eyes.you) < reach
         and hands.right_up_at is None
@@ -179,7 +196,9 @@ def act(plan, eyes, hands, now):
     ):
         press_right(game.mem, game.mem_rw)
         hands.right_up_at = now + HOLD
-        hands.next_grab = now + GRAB_COOLDOWN
+        hands.next_grab = now + (
+            EMPTY_REGRAB if eyes.hand in EMPTY_HANDS else GRAB_COOLDOWN
+        )
     if (
         plan.throw
         and eyes.target is not None
@@ -217,20 +236,21 @@ def act(plan, eyes, hands, now):
             hands.next_swing = now + USE_EVERY
     else:
         hands.use_goal = None
-    # a dialogue stops the whole game: you want to walk, but neither you nor any enemy you see moves
-    # -> click the text away (stuck at a wall in a fight is different: the enemies keep coming)
+    # a dialogue stops the whole game: you want to walk, but neither you nor any enemy moves - the ones behind
+    # the walls too -> click the text away (stuck at a wall in a fight is different: the enemies keep coming.
+    # Only the ones in sight counted before - the logs: 6 s swinging the pipe at a counter while two walked about)
     wants_to_walk = (
         plan.goal is not None and math.dist(plan.goal, eyes.you) > plan.close_enough
     )
     someone_moved = math.dist(eyes.you, hands.still_at) > MOVED_A_BIT or any(
         math.dist(xy, hands.still_spots.get(card, xy)) > MOVED_A_BIT
-        for card, xy in eyes.spots.items()
+        for card, xy in eyes.hidden.items()
     )
     if not wants_to_walk or someone_moved:
         # start counting again from here
         hands.still_at, hands.still_spots, hands.still_since = (
             eyes.you,
-            dict(eyes.spots),
+            dict(eyes.hidden),
             now,
         )
     elif (

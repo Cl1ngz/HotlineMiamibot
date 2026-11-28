@@ -2,7 +2,7 @@
 # bot/decide.py - decide(): what we want this frame, a Plan. Looks only at Eyes (and Hands) - never at the game
 import math
 
-from core.danger import corner, cover
+from core.danger import corner, cover, sees
 from core.path import cell_of, walk_steps
 from core.walls import can_see
 from core.weapons import choose_weapon, held_rank
@@ -161,10 +161,12 @@ def decide(eyes, hands, now):
             text=f"GRABBING {math.dist(grab, you):3.0f} away",
         )
 
-    # who sees you: the gunmen and the sitters whose sight has your cell (glass hides you - they don't shoot
+    # who sees you: the gunmen and the sitters, from where you stand (glass hides you - they don't shoot
     # through it). No loaded gun: he shoots before you get to him
     seen_by = [
-        card for card, (his, cells) in eyes.sight.items() if cell_of(you) in cells
+        card
+        for card, xy in {**eyes.shooters, **eyes.sitters}.items()
+        if sees(xy, you, eyes.line_rows)
     ]
     gunmen = [card for card in seen_by if card in eyes.shooters]
     target_sees = eyes.target in seen_by
@@ -196,11 +198,13 @@ def decide(eyes, hands, now):
                     text=f"HIDING from {len(gunmen)} gunman(s)",
                 )
     # in cover: let them come here (act() still swings at anyone in reach). A gunman sees you = it's no cover:
-    # run at him or throw, below (the logs: 0.4 s standing 74 from a Double Barrel who saw the bot)
+    # run at him or throw, below (the logs: 0.4 s standing 74 from a Double Barrel who saw the bot). One lies
+    # knocked down = finish him first (the logs: 2.5 s in cover 83 from one, he got up and took an M16)
     if (
         not armed
         and now < hold_until
         and not gunmen
+        and not eyes.lying
         and not (target_xy is not None and enemy_far < FIGHT_NEAR)
     ):
         return Plan(text=f"HOLDING cover, {hold_until - now:.1f} s")

@@ -1,6 +1,7 @@
 # https://github.com/Cl1ngz/HotlineMiamibot
 # core/danger.py - the danger map: the cells a gunman can see (he shoots you there), and where to hide
 # line_rows(lines) -> the wall lines for numpy, seen_cells(xy, rows, blocked) -> {cells he sees},
+# sees(xy, you, rows) -> does he see you, exactly where you stand,
 # cover(you, fire, blocked) -> the closest cell nobody sees, corner(xy, fire, blocked) -> where to wait for him
 import math
 from collections import deque
@@ -25,6 +26,33 @@ def line_rows(lines):
     )
 
 
+def cuts(xy, px, py, rows):
+    """Which lines cut the look from the man at xy to (px, py) - crosses() from core/walls.py for every line at
+    once (px, py can be columns: then every cell against every line, N x L). They cross when he and the point
+    are on two sides of the line, and both ends of the line on two sides of the look.
+    """
+    gx, gy = xy
+    x1, y1, x2, y2 = rows.T
+    # the side of each line he's on, the side the point is on, the side of the look each end of the line is on
+    him = (x2 - x1) * (gy - y1) - (y2 - y1) * (gx - x1)
+    point = (x2 - x1) * (py - y1) - (y2 - y1) * (px - x1)
+    end1 = (px - gx) * (y1 - gy) - (py - gy) * (x1 - gx)
+    end2 = (px - gx) * (y2 - gy) - (py - gy) * (x2 - gx)
+    # <= 0, not < 0 like crosses(): a look right through an END of a line is cut too. Two wall pieces meet
+    # at such a point, and the cells' middles lie on the same 16 grid as the pieces - a man standing on it
+    # (the logs: a Double Barrel at (336, 400)) "saw" through solid walls along those looks
+    return (him * point < 0) & (end1 * end2 <= 0)
+
+
+def sees(xy, you, rows):
+    """Does the man at xy see you - where you stand, not your cell's middle (16 wide: by a door frame the middle
+    is in his sight and you, 7 away, aren't - the logs: 11 of 19 HIDINGs with no gunman seeing the bot).
+    """
+    if math.dist(xy, you) >= SEES:
+        return False
+    return not cuts(xy, you[0], you[1], rows).any()
+
+
 def seen_cells(xy, rows, blocked):
     """{cells} the man at xy sees: closer than SEES and no wall line between - can_see() for every cell around
     him at once. numpy fills a cells x lines table in one go (python loops: ~100x slower, a frame lost).
@@ -45,41 +73,24 @@ def seen_cells(xy, rows, blocked):
     if len(near) == 0:
         return set(cells)
     points = np.array([middle(cell) for cell in cells], dtype=float)
-    px, py = (
-        points[:, :1],
-        points[:, 1:],
-    )  # a column each (N x 1) - against a row of lines (L) = N x L
-    x1, y1, x2, y2 = near.T
-    # crosses() from core/walls.py, for every cell and line at once: the look him -> cell and the line
-    # cross when him and the cell are on two sides of the line, and both ends of the line on two sides of the look
-    him = (x2 - x1) * (gy - y1) - (y2 - y1) * (gx - x1)  # side of the line he's on (L)
-    cell = (x2 - x1) * (py - y1) - (y2 - y1) * (
-        px - x1
-    )  # side of the line each cell is on (N x L)
-    end1 = (px - gx) * (y1 - gy) - (py - gy) * (
-        x1 - gx
-    )  # side of the look each end is on (N x L)
-    end2 = (px - gx) * (y2 - gy) - (py - gy) * (x2 - gx)
-    # <= 0, not < 0 like crosses(): a look right through an END of a line is cut too. Two wall pieces meet
-    # at such a point, and the cells' middles lie on the same 16 grid as the pieces - a man standing on it
-    # (the logs: a Double Barrel at (336, 400)) "saw" through solid walls along those looks
-    cut = (him * cell < 0) & (end1 * end2 <= 0)
+    # a column each (N x 1) - against a row of lines (L) = N x L
+    cut = cuts(xy, points[:, :1], points[:, 1:], near)
     free = ~cut.any(axis=1)  # no line cuts the look at this cell
     return {c for c, ok in zip(cells, free) if ok}
 
 
 def cover(you, fire, blocked):
-    """The closest cell (by walking) no gunman sees, as a point - None: you're out of sight already,
-    or no cover within COVER_STEPS. Breadth-first: ring after ring of cells around you.
+    """The closest cell (by walking) no gunman sees, as a point - None: no cover within COVER_STEPS.
+    Breadth-first: ring after ring of cells around you. Not your own cell: decide() saw he sees you where you
+    stand - its middle a few steps away may be "unseen", but that's the edge of his sight, and a goal that
+    close is too close to walk to (the logs: 3 s standing 2 from it, a shotgun guy looking at the bot).
     """
     start = cell_of(you)
-    if start not in fire:
-        return None
     seen = {start}
     todo = deque([(start, 0)])
     while todo:
         here, steps = todo.popleft()
-        if here not in fire and here not in blocked:
+        if here != start and here not in fire and here not in blocked:
             return middle(here)
         if steps == COVER_STEPS:
             continue

@@ -66,7 +66,7 @@ from core.path import blocked_cells
 from core.scenes import load_doors, scene_id
 from core.shelf import Shelf
 from core.stairs import find_car, find_stairs
-from core.walls import can_see, real_walls, wall_lines
+from core.walls import can_see, real_walls, wall_lines, wall_pieces
 from core.weapons import find_goals, find_weapons, held_gun, load_names, read_ammo
 
 SECTIONS = ("you", "inputs", "enemies", "items", "map", "near")
@@ -450,14 +450,15 @@ try:
                     if records
                     else []
                 )  # every wall ONCE: (xy, box) pairs
-                lines = wall_lines([xy for xy, box in walls])
+                lines = wall_lines(wall_pieces(walls))
                 if "map" in what and records:
                     # the doors hmbot found never open on this floor (doors.json) - the same boxes the bot blocks
                     fake = load_doors().get(scene_id(walls), [])
                     boxes = [box for xy, box in walls] + [tuple(box) for box in fake]
                     if len(boxes) != items["map"]:
                         events.append(
-                            f"map: {len(boxes)} boxes, {len(blocked_cells(boxes))} blocked cells"
+                            f"map: {len(boxes)} boxes ({len(wall_pieces(walls))} wall pieces), "
+                            f"{len(blocked_cells(boxes))} blocked cells"
                         )
                         items["map"] = len(boxes)
                 next_map = now + MAP_EVERY

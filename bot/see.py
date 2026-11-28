@@ -4,7 +4,7 @@ import math
 from collections import Counter
 
 from core import lockon
-from core.danger import line_rows, seen_cells
+from core.danger import line_rows, seen_cells, sees
 from core.enemies import find_me_card, is_enemy, shelf_cards
 from core.memory import X_OFF, Y_OFF, read_double, read_kind, table_cards, where
 from core.path import area_of, blocked_cells, cell_of
@@ -19,6 +19,7 @@ from core.walls import (
     pane_lines,
     real_walls,
     wall_lines,
+    wall_pieces,
     window_boxes,
 )
 from core.weapons import (
@@ -140,9 +141,9 @@ def see(eyes, now):
                 eyes.arrow = None  # the last floor's arrow
             eyes.scene = scene
             # lines you can't see through, every door (real or fake - pushing tells, walk() does it),
-            # cells you can't stand in (walls + glass + the doors we know never open here). Glass isn't in the
-            # lines: you see and shoot through it
-            eyes.lines = wall_lines([xy for xy, box in walls])
+            # cells you can't stand in (walls + sofas + glass + the doors we know never open here). Glass and
+            # sofas aren't in the lines: you see and shoot through glass, over a sofa
+            eyes.lines = wall_lines(wall_pieces(walls))
             eyes.area = area_of([xy for xy, box in walls])  # the box the ways stay in
             eyes.doors = door_boxes(shelf, eyes.box_cards)
             windows = window_boxes(shelf, eyes.box_cards)
@@ -256,7 +257,7 @@ def see(eyes, now):
     eyes.gunmen = {
         card: xy
         for card, xy in eyes.threats.items()
-        if card in eyes.shooters and cell_of(eyes.you) in sight[card][1]
+        if card in eyes.shooters and sees(xy, eyes.you, eyes.line_rows)
     }
     # who to aim at: someone standing close -> the nearest one, else the dangerous ones, else everyone you see
     # (an empty dict counts as False). The gunmen first, gun in hand or not (with one: shoot them first,

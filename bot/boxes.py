@@ -120,6 +120,9 @@ class Hands:
     # the thing we're tapping LMB on now and how many taps it got (they start again for a new thing)
     use_goal: tuple | None = None
     use_taps: int = 0
+    # while grabbing: where you stand, since when (only you - not moving by a weapon: press from further)
+    stood_at: tuple = (0, 0)
+    stood_since: float = 0
 
 
 @dataclass
