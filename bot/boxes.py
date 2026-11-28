@@ -22,9 +22,11 @@ class Eyes:
     lines: list = field(default_factory=list)
     blocked: set = field(default_factory=set)
     weapons: list = field(default_factory=list)
-    # our empty guns: where they lie (never pick them up again), and the one that just left the hand
-    # (frame, when) - it lands a moment later; the guns on the floor at the last scan {(x, y, frame)}
+    # our empty guns: where they lie (never pick them up again), our almost empty ones (only with empty hands),
+    # and the one that just left the hand (frame, when, empty?) - it lands a moment later; the guns on the floor
+    # at the last scan {(x, y, frame)}
     empty_guns: list = field(default_factory=list)
+    low_guns: list = field(default_factory=list)
     lost_gun: tuple | None = None
     floor_guns: set = field(default_factory=set)
     # weapons walk() couldn't get to (pushed at them, didn't move): where they lie - skipped on this floor
@@ -43,7 +45,11 @@ class Eyes:
     area: tuple | None = (
         None  # the floor's box in cells - the ways stay in it (core/path.py area_of)
     )
+    # every door (its box: where it is when shut), {box: until when it's open} (someone walked into it), the rest
+    # (shut: the gunmen don't see through them; None = work the lines out again)
     doors: list = field(default_factory=list)
+    opened: dict = field(default_factory=dict)
+    shut: list | None = None
     arrow: tuple | None = None
     arrow_seen_at: float = (
         -math.inf
@@ -55,6 +61,7 @@ class Eyes:
     )
     # every frame: you, what you hold (your card +0xA0), is it a gun, its ammo (None = no gun / can't read)
     you: tuple = (0, 0)
+    you_moved: bool = False  # since the last frame
     hand: int = 0
     gun: bool = False
     ammo: int | None = None
@@ -75,16 +82,21 @@ class Eyes:
     # seen and not lying = can hit you; how fast the target runs at you (px/s, >0 = toward you)
     threats: dict = field(default_factory=dict)
     closing: float = 0.0
-    # last frame's spots and when - to see how they move
+    # {card: px/s} how fast each one comes at you, behind a wall too (>0 = closer)
+    coming: dict = field(default_factory=dict)
+    # the spots (and everyone's, behind walls too) a moment ago and when - to see how they move
     last_spots: dict = field(default_factory=dict)
+    last_hidden: dict = field(default_factory=dict)
     last_seen_at: float = 0.0
     # the danger map: {card: (x, y)} of the standing gunmen and the sitters (weapon unknown), seen or not,
-    # what each one sees {card: (his cell, {cells})}, all those cells together, the wall lines for numpy
+    # what each one sees {card: (his cell, {cells})}, all those cells together, the lines they can't see through
+    # (walls and glass - sight_lines - and the shut doors) for numpy
     shooters: dict = field(default_factory=dict)
     sitters: dict = field(default_factory=dict)
     sight: dict = field(default_factory=dict)
     fire: set = field(default_factory=set)
     crossfire: set = field(default_factory=set)  # the cells two or more of them see
+    sight_lines: list = field(default_factory=list)
     line_rows: object = field(default_factory=lambda: line_rows([]))
 
 
@@ -158,6 +170,9 @@ class Legs:
     # the weapon we're by (closer than walk.py's STRAIGHT) and since when (too long = you can't get it)
     grab_at: tuple | None = None
     grab_since: float = 0
+    # the weapon we bumped into things on the way to, and how many times (too many = you can't get it)
+    bumped_for: tuple | None = None
+    grab_bumps: int = 0
 
 
 @dataclass

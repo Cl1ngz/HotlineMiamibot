@@ -24,9 +24,10 @@ FORGET_AFTER = 8
 # the same cell bumped again on this floor (after it was forgotten, after a death): something solid the walls
 # don't know (a railing, a counter) - blocked this long, so the bot doesn't learn it again on every try
 SOLID_FOR = 120
-# just arrived (a new floor, a restart): the game holds you still ~2 s, pushing then is no bump -
-# bumps count again once you've moved from the arrival spot, or after SETTLE
-SETTLE = 3
+# just arrived (a new floor, a restart): the game holds you still ~2 s, pushing then is no bump - at a chapter's
+# start ~7 s (the logs: 7 s on the start spot, his picture 0x10d for 0.5 s, then he walked; 3 fake bumps learned).
+# Bumps count again once you've moved from the arrival spot, or after SETTLE
+SETTLE = 8
 # a door pushed this many times on a floor that never opened = a fake one, a wall for good (doors.json)
 # (not after one push: a dialogue stops you at a real door too); two bumps closer than DOOR_AGAIN = one try
 DOOR_TRIES = 2
@@ -39,6 +40,10 @@ NO_WAY_FOR = 5
 # this long closer than STRAIGHT to a weapon and it's still not yours: it lies where you can't get (a counter,
 # a wall's edge - the logs: 20 s pushing D at an M16 15 away, 8 bumps round a gun by a wall) - leave it
 GRAB_TRY = 2.0
+# this many bumps on the way to one weapon: it lies where you can't get either (the logs: 12 s pushing D at
+# x=104, sliding up and down a wall 48 from a weapon - never closer than STRAIGHT, so GRAB_TRY never counted)
+GRAB_BUMPS = 3
+SAME_WEAPON = 10  # a weapon this close to the last one is the same one
 # a cell a gunman sees (eyes.fire) costs like this many free ones - the way goes round his sight if that's
 # not much longer, and comes into it as late as it can. With a loaded gun only the cells two of them see
 # (eyes.crossfire): you shoot one first (~0.1 s, he needs ~0.3), not two - a shotgun pumps 0.4 s
@@ -55,6 +60,22 @@ def fake_door(eyes, legs, door):
     print(
         f"\nFAKE DOOR at {door} - it never opens, remembered for this floor ({eyes.scene})"
     )
+
+
+def grab_bumped(plan, eyes, legs):
+    """A bump on the way to plan.grab: count it - GRAB_BUMPS of them and the weapon is left (eyes.out_of_reach)."""
+    if plan.grab is None:
+        return
+    if legs.bumped_for is None or math.dist(plan.grab, legs.bumped_for) > SAME_WEAPON:
+        # another weapon: count again
+        legs.bumped_for, legs.grab_bumps = plan.grab, 0
+    legs.grab_bumps += 1
+    if legs.grab_bumps >= GRAB_BUMPS:
+        eyes.out_of_reach.append(plan.grab)
+        legs.bumped_for, legs.grab_bumps = None, 0
+        print(
+            f"\nCAN'T GET the weapon at {plan.grab} - {GRAB_BUMPS} bumps on the way, leaving it"
+        )
 
 
 def walk(plan, eyes, legs, now):
@@ -177,6 +198,7 @@ def walk(plan, eyes, legs, now):
         legs.next_plan = now
         legs.pushed_from, legs.pushed_since = you, now
         print(f"\nBUMPED into something at {point} - going around it")
+        grab_bumped(plan, eyes, legs)
     # going straight at the goal and not moving: the same, for the cell one step toward it
     if not straight or math.dist(you, legs.straight_from) > MOVED_A_BIT:
         legs.straight_from, legs.straight_since = you, now
@@ -191,6 +213,7 @@ def walk(plan, eyes, legs, now):
         legs.next_plan = now
         legs.straight_from, legs.straight_since = you, now
         print(f"\nBUMPED going straight at {goal} - taking the way round")
+        grab_bumped(plan, eyes, legs)
     # by a weapon for GRAB_TRY and it's still lying there (pushing at it, bumping round it, pressing too far)
     if (
         plan.grab is None

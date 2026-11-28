@@ -1,5 +1,6 @@
 # https://github.com/Cl1ngz/HotlineMiamibot
 # where the walls are
+import math
 import struct
 
 from .enemies import shelf_cards
@@ -122,9 +123,11 @@ def window_boxes(mem, cards):
 
 
 def pane_lines(boxes):
-    """A line along the middle of each glass pane, 1 longer at both ends (so two panes in a row overlap - a look
-    through the point where they meet would go between them). For the gunmen: they don't see you through glass,
-    you do (see.py keeps these out of eyes.lines)."""
+    """A line along the middle of each plank (a glass pane, a shut door), 1 longer at both ends (so two panes in
+    a row overlap - a look through the point where they meet would go between them). For the gunmen: they don't
+    see you through glass or a shut door, you do (see.py keeps these out of eyes.lines).
+    A door's box stays where the shut door is, also when it's open (the logs: never changed while the bot went
+    through doors) - see.py tells an open one by who went through it."""
     lines = []
     for left, top, right, bottom in boxes:
         if right - left >= bottom - top:  # lying (-)
@@ -238,3 +241,10 @@ def door_at(you, doors):
         ):
             return (left, top, right, bottom)
     return None
+
+
+def box_far(xy, box):
+    """How far the point xy is from the box (left, top, right, bottom) - 0 inside it."""
+    dx = max(box[0] - xy[0], 0, xy[0] - box[2])
+    dy = max(box[1] - xy[1], 0, xy[1] - box[3])
+    return math.hypot(dx, dy)

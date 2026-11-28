@@ -113,6 +113,17 @@ def held_gun(hand, names):
     return gun_frame(hand, names) is not None
 
 
+def low_ammo(hand, ammo, names):
+    """Is the gun in your hand almost empty: its last shot, or under half its magazine ("ammo" in
+    weapon_names.json - M16 24, Shotgun 6, Double Barrel 2)? ammo None = can't read it: not low.
+    """
+    if ammo is None:
+        return False
+    frame = gun_frame(hand, names)
+    full = names[frame].get("ammo") if frame is not None else None
+    return ammo <= 1 or (full is not None and ammo < full / 2)
+
+
 def gun_range(hand, names, most):
     """How far the gun in your hand kills: "range" in weapon_names.json (a shotgun's pellets spread), else most."""
     frame = gun_frame(hand, names)

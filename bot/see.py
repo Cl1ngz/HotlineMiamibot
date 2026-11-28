@@ -14,6 +14,7 @@ from core.stairs import find_car, find_stairs
 from core.walls import (
     WALL,
     box_cards,
+    box_far,
     crosses_box,
     door_boxes,
     pane_lines,
@@ -28,10 +29,12 @@ from core.weapons import (
     find_weapons,
     gun_frame,
     held_gun,
+    low_ammo,
     read_ammo,
 )
 
 from . import game
+from .act import GRAB_STUCK
 from .config import FINISH_NEAR, GUN_RANK
 
 SCAN_EVERY = 0.25  # the slow part: enemies, weapons, stairs, the car
@@ -47,8 +50,6 @@ EXEC_SAFE = 200
 NEAREST_FIRST = 120
 # a gun in hand: the gunmen you see come first - unless one without a gun is this close (he hits first)
 MELEE_FIRST = 60
-# one knocked down within FINISH_NEAR is the target - unless someone standing is this close (he'd hit you meanwhile)
-FINISH_SAFE = 100
 CLOSING_EVERY = 0.1  # measure his run over this long (every frame is too jumpy: the same game frame read twice)
 # stairs lit this soon after you came, this close to you, are the ones you came by - they lead BACK
 ARRIVAL_TIME = 1.5
@@ -56,6 +57,14 @@ ARRIVAL_NEAR = 64
 # our empty gun lands this long after it left the hand (thrown ~1 s) - a new gun of its kind by then = it
 LANDS_IN = 2.0
 SAME_SPOT = 10  # a gun this close to where our empty one lies is that one
+# someone (you, an enemy) walking this close to a door's box pushes it open: the gunmen see through it until
+# DOOR_OPEN_FOR after the last push - then it's swung shut again (the game leaves its box where the shut door is,
+# the bot can't see it swing). Standing by it doesn't open it (a Gun 7 guy stands by his door all level)
+DOOR_TOUCH = 8
+DOOR_OPEN_FOR = 2.0
+STEP = 0.5  # you moved more than this since the last frame (an enemy: since the last look, every 0.1 s)
+# you were seen this recently: you're not hidden (every frame is ~0.017 s)
+SEEN_LATELY = 0.1
 JUMP = 100  # you moved this far in one frame: a new floor, or the floor again after a death
 # the arrow isn't found in some frames (the logs: to the arrow, to the stairs, to the arrow... every second):
 # keep where it pointed this long
@@ -71,23 +80,46 @@ WIDE = 1024
 
 def sort_weapons(eyes, floor, now):
     """eyes.weapons [(x, y, rank)] from the weapons on the floor [(x, y, frame)]: melee with its rank, guns with
-    GUN_RANK - but not where our empty gun lies, and not a gun we don't know in the hand (no "hand" in
-    weapon_names.json: the bot couldn't tell it's a gun)."""
+    GUN_RANK (GUN_RANK - 1 where our almost empty one lies) - but not where our empty gun lies, and not a gun we
+    don't know in the hand (no "hand" in weapon_names.json: the bot couldn't tell it's a gun).
+    """
     guns = {
         (round(x), round(y), frame)
         for x, y, frame in floor
         if game.names.get(frame, {}).get("kind") == "gun"
     }
+    mine = gun_frame(eyes.hand, game.names) if eyes.gun else None
+    if (
+        mine is not None
+        and low_ammo(eyes.hand, eyes.ammo, game.names)
+        and any(
+            frame == mine and math.dist((x, y), eyes.you) < GRAB_STUCK
+            for x, y, frame in eyes.floor_guns - guns
+        )
+    ):
+        # a gun of your kind is gone from under you, an (almost) empty one in hand: you swapped them. The new
+        # one's ammo can't always be read, the old number stayed (the logs: a full shotgun taken for empty,
+        # walked to other guns with it). Unknown counts as loaded (hmbot.py: two dry presses = empty); the old
+        # one lies here now
+        eyes.lost_gun = (mine, now, eyes.ammo == 0)
+        eyes.ammo = None
     if eyes.lost_gun is not None and now - eyes.lost_gun[1] > LANDS_IN:
         eyes.lost_gun = None
     if eyes.lost_gun is not None:
-        # a gun of its kind that wasn't on the floor at the last scan = ours, landed
-        eyes.empty_guns += [
-            (x, y)
-            for x, y, frame in guns - eyes.floor_guns
-            if frame == eyes.lost_gun[0]
+        # a gun of its kind that wasn't on the floor at the last scan = ours, landed - empty, or almost
+        frame_lost, _, empty = eyes.lost_gun
+        landed = [
+            (x, y) for x, y, frame in guns - eyes.floor_guns if frame == frame_lost
         ]
-    eyes.floor_guns = guns
+        if empty:
+            eyes.empty_guns += landed
+        else:
+            eyes.low_guns += landed
+    if now - eyes.you_seen_at < SEEN_LATELY:
+        # not while you're hidden, nor in the first frame back: a gun falls out of your hand while you sit on him,
+        # it must still be new after it (the logs: the empty shotgun dropped by an execution taken for a loaded
+        # one - the bot walked to it, clicked it, threw it: 1.4 s, the knife gone)
+        eyes.floor_guns = guns
     eyes.weapons = []
     for x, y, frame in floor:
         if any(math.dist((x, y), xy) < SAME_SPOT for xy in eyes.out_of_reach):
@@ -100,7 +132,35 @@ def sort_weapons(eyes, floor, now):
             and info.get("hand")
             and not any(math.dist((x, y), xy) < SAME_SPOT for xy in eyes.empty_guns)
         ):
-            eyes.weapons.append((x, y, GUN_RANK))
+            # ours, almost empty: better than nothing, worse than any other gun (no swapping back and forth)
+            low = any(math.dist((x, y), xy) < SAME_SPOT for xy in eyes.low_guns)
+            eyes.weapons.append((x, y, GUN_RANK - 1 if low else GUN_RANK))
+
+
+def update_doors(eyes, now):
+    """Which doors are shut now (eyes.shut) and the lines the gunmen can't see through (eyes.line_rows)."""
+    # the doors: shut ones hide you from the gunmen (the logs: 17 s hiding from a Gun 7 guy behind a shut door).
+    # Open: someone walked into it less than DOOR_OPEN_FOR ago (the logs: a Gun 7 guy came out through a door, the
+    # bot took it for shut, walked at him). Not for good: it swings shut again (the logs: 8 s of hiding again and
+    # again from a Gun 7 guy behind a door that was shut - once opened, it counted as open). Fake ones never open
+    fake = game.fake_doors.get(eyes.scene, [])
+    walking = [eyes.you] if eyes.you_moved else []
+    walking += [
+        xy
+        for card, xy in eyes.hidden.items()
+        if card in eyes.last_hidden and math.dist(xy, eyes.last_hidden[card]) > STEP
+    ]
+    for box in eyes.doors:
+        if list(box) not in fake and any(
+            box_far(xy, box) < DOOR_TOUCH for xy in walking
+        ):
+            eyes.opened[box] = now + DOOR_OPEN_FOR
+    shut = [box for box in eyes.doors if eyes.opened.get(box, 0) <= now]
+    if shut != eyes.shut:
+        eyes.shut = shut
+        eyes.line_rows = line_rows(eyes.sight_lines + pane_lines(shut))
+        # what the gunmen see, again - the closest ones first, SIGHT_PER_FRAME a frame (old[0] None = out of date)
+        eyes.sight = {card: (None, cells) for card, (cell, cells) in eyes.sight.items()}
 
 
 def see(eyes, now):
@@ -141,6 +201,8 @@ def see(eyes, now):
             if scene != eyes.scene:
                 eyes.arrived_at = now
                 eyes.empty_guns = []
+                eyes.low_guns = []
+                eyes.opened = {}
                 eyes.out_of_reach = []
                 eyes.arrow = None  # the last floor's arrow
             eyes.scene = scene
@@ -151,8 +213,12 @@ def see(eyes, now):
             eyes.area = area_of([xy for xy, box in walls])  # the box the ways stay in
             eyes.doors = door_boxes(shelf, eyes.box_cards)
             windows = window_boxes(shelf, eyes.box_cards)
-            # what the gunmen can't see through: walls AND glass (you shoot through glass, they don't)
-            eyes.line_rows = line_rows(eyes.lines + pane_lines(windows))
+            # what the gunmen can't see through: walls AND glass (you shoot through glass, they don't) - and the
+            # shut doors, added below every frame
+            sight_lines = eyes.lines + pane_lines(windows)
+            if sorted(sight_lines) != sorted(eyes.sight_lines):
+                eyes.sight_lines = sight_lines
+                eyes.shut = None  # the lines again below, with these walls
             boxes = (
                 [box for xy, box in walls]
                 + windows
@@ -192,27 +258,38 @@ def see(eyes, now):
     you = (read_double(shelf, me + X_OFF), read_double(shelf, me + Y_OFF))
     if math.dist(you, eyes.you) > JUMP:
         eyes.arrived_at = now
+        # the floor from its start again (after a death): our guns lie elsewhere, the doors are shut
+        eyes.low_guns = []
+        eyes.opened = {}
+    eyes.you_moved = math.dist(you, eyes.you) > STEP
     eyes.you = you
     eyes.you_seen_at = now
     old_gun, old_ammo = gun_frame(eyes.hand, game.names), eyes.ammo
+    old_low = eyes.gun and low_ammo(eyes.hand, eyes.ammo, game.names)
     eyes.hand = read_kind(shelf, me, 0, 0xA0)
     # the ammo stays from the last gun after you throw it - it means something only with a gun in hand
     eyes.gun = held_gun(eyes.hand, game.names)
     if not eyes.gun:
         eyes.ammo = None
     else:
-        # the links to the ammo can't always be read (None) - keep the last number then
+        # the links to the ammo can't always be read (None) - keep the last number then. Not for another gun:
+        # the last one's number isn't its (the logs: an empty shotgun swapped for an M16, the M16 "empty" too)
         ammo = read_ammo(shelf)
-        if ammo is not None:
+        if ammo is not None or gun_frame(eyes.hand, game.names) != old_gun:
             eyes.ammo = ammo
-    # an empty gun just left your hand - thrown, or swapped for another weapon (one of its own kind too: then
-    # the ammo jumps up): it'll lie somewhere, empty
+    # an (almost) empty gun just left your hand - thrown, swapped for another weapon (one of its own kind too:
+    # then the ammo jumps up), dropped by an execution: it'll lie somewhere. Empty: never take it again; almost:
+    # only with empty hands (the logs: an execution dropped a shotgun with 2 shells, the bot took it again with
+    # an M16 44 away, and came to the next floor with 2 shells - every restart there began with them)
     if (
-        old_ammo == 0
+        old_low
         and old_gun is not None
-        and (gun_frame(eyes.hand, game.names) != old_gun or eyes.ammo)
+        and (
+            gun_frame(eyes.hand, game.names) != old_gun
+            or (eyes.ammo is not None and eyes.ammo > old_ammo)
+        )
     ):
-        eyes.lost_gun = (old_gun, now)
+        eyes.lost_gun = (old_gun, now, old_ammo == 0)
 
     # still = enemies RIGHT NOW (a body drops out at once); someone dropped out -> rescan the shelf for a moment
     eyes.still = [card for card in eyes.enemies if is_enemy(shelf, card, game.rules)]
@@ -232,6 +309,7 @@ def see(eyes, now):
     }
     # everyone who can shoot you, seen or behind a wall: standing with a gun, or sitting (weapon unknown)
     eyes.hidden = where(shelf, eyes.still)
+    update_doors(eyes, now)
     eyes.shooters, eyes.sitters = {}, {}
     for card, xy in eyes.hidden.items():
         if read_kind(shelf, card, 0, 0x14) == SITTING:
@@ -252,10 +330,12 @@ def see(eyes, now):
         old = eyes.sight.get(card)
         if old is not None and (old[0] == cell_of(xy) or budget == 0):
             sight[card] = old
-        else:
+        elif budget > 0:
             sight[card] = (cell_of(xy), seen_cells(xy, eyes.line_rows, eyes.blocked))
-            budget = max(0, budget - 1)
+            budget -= 1
             changed = True
+        # (else a new one, no budget left: his sight comes in a frame or two - after a restart all of them were
+        # new at once, ~2 ms each: 20-30 ms frames, "slow loop")
     eyes.sight = sight
     if changed:
         # the cells somebody sees, and the cells two or more see (a gun shoots one of them first, not two)
@@ -282,16 +362,18 @@ def see(eyes, now):
         for card, xy in near.items()
         if card not in eyes.gunmen
     )
-    # one knocked down right by you, nobody standing close enough to hit you meanwhile: him first - in ~2 s he
-    # gets up and takes the gun lying by him (the logs: left lying 14 away for one 183 away, up with a shotgun)
+    # one knocked down right by you: him first - in ~2 s he gets up and takes the gun lying by him (the logs: left
+    # lying 14 away for one 183 away, up with a shotgun). Only when it's safe: the execution holds you up to ~1 s
+    # and a gun falls out of your hand - nobody standing within EXEC_SAFE, no gunman who sees you, and with a
+    # loaded gun nobody standing in sight (one click for him, the lying one waits). The logs: two deaths sitting
+    # on one - a knife guy came from 138, a Gun 7 guy watched from 113
     down = {
         card: xy
         for card, xy in eyes.spots.items()
         if card not in eyes.threats and math.dist(xy, eyes.you) < FINISH_NEAR
     }
-    if down and not any(
-        math.dist(xy, eyes.you) < FINISH_SAFE for xy in eyes.threats.values()
-    ):
+    loaded = eyes.gun and eyes.ammo != 0
+    if down and not danger and not eyes.gunmen and not (loaded and eyes.threats):
         pick = down
     elif eyes.gunmen and not melee_close:
         pick = eyes.gunmen
@@ -300,9 +382,8 @@ def see(eyes, now):
         pick = {nearest: near[nearest]}
     else:
         # a loaded gun kills a standing one with one click from afar: them first, the lying ones wait
-        shoot = eyes.threats if eyes.gun and eyes.ammo != 0 else {}
+        shoot = eyes.threats if loaded else {}
         pick = danger or shoot or eyes.spots
-    eyes.target = lockon.choose_target(pick, eyes.you)
     eyes.target = lockon.choose_target(pick, eyes.you)
     eyes.lying = (
         eyes.target is not None and read_kind(shelf, eyes.target, 0, 0x10) in KNOCKED
@@ -325,7 +406,18 @@ def see(eyes, now):
                     / far
                     / (now - eyes.last_seen_at)
                 )
-        eyes.last_spots, eyes.last_seen_at = dict(eyes.spots), now
+        # how fast each one comes at you, behind a wall too (px/s, >0 = closer) - decide() waits round the
+        # corner for a gunman on his way to you
+        eyes.coming = {
+            card: (
+                math.dist(eyes.last_hidden[card], eyes.you) - math.dist(xy, eyes.you)
+            )
+            / (now - eyes.last_seen_at)
+            for card, xy in eyes.hidden.items()
+            if card in eyes.last_hidden
+        }
+        eyes.last_spots, eyes.last_hidden = dict(eyes.spots), dict(eyes.hidden)
+        eyes.last_seen_at = now
     # the red arrow only when nobody is left (not needed in a fight, and it costs a little every frame)
     arrow = None if eyes.still else game.watch.update(now)
     if arrow is not None:
