@@ -20,6 +20,8 @@ WALL = 0x9  # card +0x14 for walls AND sofas, the same on every floor so far
 DOOR_THIN = (2, 12)
 DOOR_LONG = (24, 40)
 DOOR_NEAR = 12  # you bumped this close to a door's box = you pushed that door
+# pushed this close to an end of the door: by its hinge it doesn't open (a real door), so it's no try
+DOOR_END = 8
 # glass panes (folder +0x10): a box like a door's (a plank 32 long, 8 thick), but they never open - you can't walk
 # through, you and the gunmen see and shoot through. helpers_for_me/door_kinds on level 4: 0x1b standing (|),
 # 0x7e lying (-); the doors there are 0x20 and 0x67
@@ -241,6 +243,17 @@ def door_at(you, doors):
         ):
             return (left, top, right, bottom)
     return None
+
+
+def by_door_end(you, box):
+    """Do you stand by an end of the door (along it, closer than DOOR_END to one end)? Pushing there by the
+    hinge a real door doesn't open."""
+    left, top, right, bottom = box
+    if right - left >= bottom - top:  # lying (-)
+        along, low, high = you[0], left, right
+    else:  # standing (|)
+        along, low, high = you[1], top, bottom
+    return min(along - low, high - along) < DOOR_END
 
 
 def box_far(xy, box):

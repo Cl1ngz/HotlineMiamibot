@@ -13,8 +13,9 @@ from .config import REACH
 class Eyes:
     """What the bot knows about the floor. see() fills it, pause() forgets the floor."""
 
-    # when to do the slow part again (SCAN_EVERY / WALLS_EVERY)
+    # when to do the slow part again (SCAN_EVERY / WALLS_EVERY): the enemies, the items (half a scan later), walls
     next_scan: float = 0
+    next_items: float = 0
     next_walls: float = 0
     # the slow part: enemy cards, wall lines, cells you can't stand in, melee weapons, goals (the briefcase),
     # the stairs with GO!, the ready car
@@ -79,6 +80,9 @@ class Eyes:
     )  # {card: (x, y)} the standing ones you see with a gun
     lying: bool = False
     behind_door: bool = False
+    door_in_way: bool = (
+        False  # a door close to the line from you to him: a shot may hit it
+    )
     # seen and not lying = can hit you; how fast the target runs at you (px/s, >0 = toward you)
     threats: dict = field(default_factory=dict)
     closing: float = 0.0

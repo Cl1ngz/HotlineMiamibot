@@ -1,6 +1,7 @@
 # https://github.com/Cl1ngz/HotlineMiamibot
 # bot/see.py - see(): everything the bot needs from the game into Eyes, once a frame
 import math
+import time
 from collections import Counter
 
 from core import lockon
@@ -8,7 +9,7 @@ from core.danger import line_rows, seen_cells, sees
 from core.enemies import find_me_card, is_enemy, shelf_cards
 from core.memory import X_OFF, Y_OFF, read_double, read_kind, table_cards, where
 from core.path import area_of, blocked_cells, cell_of
-from core.scenes import scene_id
+from core.scenes import save_doors, scene_id
 from core.shelf import Shelf
 from core.stairs import find_car, find_stairs
 from core.walls import (
@@ -63,6 +64,9 @@ SAME_SPOT = 10  # a gun this close to where our empty one lies is that one
 DOOR_TOUCH = 8
 DOOR_OPEN_FOR = 2.0
 STEP = 0.5  # you moved more than this since the last frame (an enemy: since the last look, every 0.1 s)
+# the target this close to a door's box is in its doorway; walking at you faster than COMING (px/s) he comes
+IN_DOORWAY = 16
+COMING = 30
 # you were seen this recently: you're not hidden (every frame is ~0.017 s)
 SEEN_LATELY = 0.1
 JUMP = 100  # you moved this far in one frame: a new floor, or the floor again after a death
@@ -73,6 +77,7 @@ ARROW_KEEP = 2.0
 RESCAN_FOR = 0.2
 # the danger map: this many gunmen's sight worked out again a frame at most (~2 ms each)
 SIGHT_PER_FRAME = 2
+SLOW_SEE = 0.012  # see() took longer than this (s): print which part it was
 # nobody left that we know of: look this many cards around the table, not the usual AROUND (64) - after a
 # restart the last enemies and the car can lie further (the bot didn't see who killed it, then not the car)
 WIDE = 1024
@@ -144,6 +149,19 @@ def update_doors(eyes, now):
     # bot took it for shut, walked at him). Not for good: it swings shut again (the logs: 8 s of hiding again and
     # again from a Gun 7 guy behind a door that was shut - once opened, it counted as open). Fake ones never open
     fake = game.fake_doors.get(eyes.scene, [])
+    # a "fake" door someone walked through is real: the bot pushed it by its hinge, or something held it (the
+    # logs: 3 real doors on a floor saved as fake, the way to an M16 guy cut off) - forget it, walk() too
+    moves = [
+        (eyes.last_hidden[card], xy)
+        for card, xy in eyes.hidden.items()
+        if card in eyes.last_hidden
+    ]
+    for box in list(fake):
+        if any(crosses_box(a, b, tuple(box)) for a, b in moves):
+            fake.remove(box)
+            save_doors(game.fake_doors)
+            eyes.next_walls = 0  # the cells you can't stand in, again
+            print(f"\nTHE DOOR at {tuple(box)} isn't fake - someone went through it")
     walking = [eyes.you] if eyes.you_moved else []
     walking += [
         xy
@@ -169,6 +187,8 @@ def see(eyes, now):
     """
     # one photo of the game's memory for THIS frame - every read below goes through it
     shelf = Shelf(game.mem)
+    # how long each part took (ms) - printed when see() is slow, to know which part it was
+    took, clock = {}, time.perf_counter()
     # enemies from the whole shelf: every SCAN_EVERY, and EVERY frame for a moment after someone dropped out
     if now >= eyes.next_scan or now < eyes.rescan_until:
         scan_cards = (
@@ -177,6 +197,7 @@ def see(eyes, now):
         found = {r for r in scan_cards if is_enemy(shelf, r, game.rules)}
         # the ones we already follow stay, even when they're outside the usual shelf
         eyes.enemies = found | {r for r in eyes.still if is_enemy(shelf, r, game.rules)}
+        took["enemies" if eyes.still else "enemies WIDE"] = time.perf_counter() - clock
     if now >= eyes.next_scan:
         records = shelf.records
         # the stairs take you to a new floor with NO pause, so a new wall count = read the walls now
@@ -194,7 +215,9 @@ def see(eyes, now):
             # once a floor - at the end of a level the table moves away and the usual window held only half
             # the walls (63 of 115 by the metro car). Every WALLS_EVERY only those cards are read (~0.2 ms)
             if not eyes.box_cards:
+                search = time.perf_counter()
                 eyes.box_cards = box_cards(shelf, shelf_cards(shelf, records, WIDE))
+                took["wall search"] = time.perf_counter() - search
             # every wall and sofa once, as (xy, box) - a new floor name = you just came
             walls = real_walls(shelf, records, eyes.box_cards)
             scene = scene_id(walls)
@@ -229,6 +252,13 @@ def see(eyes, now):
                 eyes.sight = {}  # other walls or glass: what the gunmen see, again
             eyes.blocked = blocked
             eyes.next_walls = now + WALLS_EVERY
+            took["walls"] = time.perf_counter() - clock - sum(took.values())
+        eyes.next_scan = now + SCAN_EVERY
+    # the stairs, the car, the weapons, the goals: every SCAN_EVERY too, but half of it after the enemies (~6 ms
+    # and ~8 ms - in one frame the loop was slow 4 times a second)
+    if now >= eyes.next_items:
+        records = shelf.records
+        items_from = time.perf_counter()
         # stairs lit right after you came, right next to you = the ones you came by; when they go off and
         # light up again, the floor is done
         stairs = find_stairs(shelf, records)
@@ -241,10 +271,17 @@ def see(eyes, now):
         if stairs is None:
             eyes.came_by = None
         eyes.stairs = stairs
-        eyes.car = find_car(shelf, records, scan_cards)
+        # nobody left: the car can lie further than the usual shelf (after a restart too) - look WIDE
+        eyes.car = find_car(
+            shelf,
+            records,
+            shelf.cards if eyes.still else shelf_cards(shelf, records, WIDE),
+        )
         sort_weapons(eyes, find_weapons(shelf, shelf.cards), now)
         eyes.goals = find_goals(shelf, shelf.cards)
-        eyes.next_scan = now + SCAN_EVERY
+        # the next look half a scan after the enemies' (now + SCAN_EVERY lands in the same frame as theirs)
+        eyes.next_items = max(now + SCAN_EVERY / 2, eyes.next_scan - SCAN_EVERY / 2)
+        took["items"] = time.perf_counter() - items_from
     # every frame: table cards that just became enemies (new, or a sitting one stood up) - now, not next scan
     cards = table_cards(shelf)
     for card in cards - eyes.enemies:
@@ -322,6 +359,7 @@ def see(eyes, now):
     # SIGHT_PER_FRAME of them a frame, the closest to you first - the others keep the old one a frame longer
     # (~2 ms each; ten of them walking about made 40 ms frames)
     sight = {}
+    sight_from = time.perf_counter()
     changed = len(eyes.shooters) + len(eyes.sitters) != len(eyes.sight)  # one died
     budget = SIGHT_PER_FRAME
     men = {**eyes.shooters, **eyes.sitters}
@@ -337,6 +375,7 @@ def see(eyes, now):
         # (else a new one, no budget left: his sight comes in a frame or two - after a restart all of them were
         # new at once, ~2 ms each: 20-30 ms frames, "slow loop")
     eyes.sight = sight
+    took["sight"] = time.perf_counter() - sight_from
     if changed:
         # the cells somebody sees, and the cells two or more see (a gun shoots one of them first, not two)
         seen_by = Counter(cell for his_cell, cells in sight.values() for cell in cells)
@@ -418,9 +457,28 @@ def see(eyes, now):
         }
         eyes.last_spots, eyes.last_hidden = dict(eyes.spots), dict(eyes.hidden)
         eyes.last_seen_at = now
+    # one without a gun coming at you through a door: a door between you, or he's in its doorway - with a gun
+    # decide() steps back from it, a shot may hit the door (the logs: the next floor's start, a pipe guy
+    # through the door, the shells in the door, then the pump, he was on the bot)
+    eyes.door_in_way = (
+        eyes.target is not None
+        and eyes.target not in eyes.shooters
+        and eyes.closing > COMING
+        and (
+            eyes.behind_door
+            or any(
+                box_far(eyes.spots[eyes.target], box) < IN_DOORWAY for box in eyes.doors
+            )
+        )
+    )
     # the red arrow only when nobody is left (not needed in a fight, and it costs a little every frame)
     arrow = None if eyes.still else game.watch.update(now)
     if arrow is not None:
         eyes.arrow, eyes.arrow_seen_at = arrow, now
     elif eyes.still or now - eyes.arrow_seen_at > ARROW_KEEP:
         eyes.arrow = None
+    total = time.perf_counter() - clock
+    if total > SLOW_SEE:
+        took["the rest"] = total - sum(took.values())
+        parts = ", ".join(f"{name} {ms * 1000:.1f}" for name, ms in took.items())
+        print(f"\nslow see {total * 1000:.1f} ms: {parts}")

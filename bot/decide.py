@@ -46,6 +46,11 @@ CLEAR_FAR = 400
 GUN_BEFORE = 0.5
 # empty hands: a gun this much further than the nearest weapon beats it
 GUN_DETOUR = 48
+# a loaded gun, one without a gun coming at you through a door closer than this: back away from the door
+# (walking into the door with a gun took you closer, the shots hit the door) - not closer than DOOR_STAND: then
+# stand and shoot (the logs: backing into a corner with a Double Barrel, a golf guy came from 66 to 30, dead)
+DOOR_BACK = 160
+DOOR_STAND = 60
 # with a gun: walk up to this part of its range from the enemy, then stand and shoot (a bit inside act.py's reach)
 SHOOT_FROM = 0.8
 MISSES = 2
@@ -352,8 +357,30 @@ def decide(eyes, hands, now):
                 text=f"LETTING him go {enemy_far:3.0f} away - gunmen about, "
                 f"{AMBUSH_WAIT - (now - waiting_since):.1f} s"
             )
-        if eyes.behind_door and not eyes.lying:
+        if (
+            loaded
+            and not eyes.lying
+            and eyes.door_in_way
+            and DOOR_STAND < enemy_far < DOOR_BACK
+        ):
+            # he comes at you through a door: step back from it, act() shoots as usual (not through a shut one) -
+            # a shot into the door costs the pump, and he needs longer to get to you (the logs, the next floor's
+            # start: 4 deaths to a pipe guy coming through the door, the shells in the door). Nowhere to step:
+            # the usual (stand, shoot)
+            back = back_off_point(you, [target_xy], eyes.blocked, eyes.lines)
+            if back is not None:
+                return Plan(
+                    goal=back,
+                    close_enough=0,
+                    text=f"BACKING from a door, an enemy {enemy_far:3.0f} away coming",
+                )
+        if (
+            eyes.behind_door
+            and not eyes.lying
+            and not (loaded and eyes.closing > CHARGE_SPEED)
+        ):
             # a closed door between you: a swing only hits the door - walk INTO it, it swings open
+            # (not with a gun at one running at you: that walked the bot at him, stand - MEETING - he comes)
             # and knocks him down if he stands right behind it
             return Plan(
                 goal=target_xy,

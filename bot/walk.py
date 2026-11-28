@@ -5,7 +5,7 @@ import math
 from core.legs import hold, keys_toward, next_point
 from core.path import CELL, blocked_cells, cell_of, find_path
 from core.scenes import save_doors
-from core.walls import can_see, door_at
+from core.walls import by_door_end, can_see, door_at
 
 from . import game
 from .config import MOVED_A_BIT
@@ -105,9 +105,14 @@ def walk(plan, eyes, legs, now):
             straight = True
         else:
             if now >= legs.next_plan or legs.planned_at < eyes.arrived_at:
-                # forget the old bumps, walk around the rest
+                # forget the old bumps, walk around the rest - and a fake door found to be real (see.py)
+                fakes = blocked_cells(
+                    [tuple(box) for box in game.fake_doors.get(eyes.scene, [])]
+                )
                 legs.learned = {
-                    cell: until for cell, until in legs.learned.items() if until > now
+                    cell: until
+                    for cell, until in legs.learned.items()
+                    if until > now and (until != math.inf or cell in fakes)
                 }
                 avoid = eyes.blocked
                 # lit stairs that aren't the goal: walk around them
@@ -183,7 +188,9 @@ def walk(plan, eyes, legs, now):
             FORGET_AFTER if legs.bumps[spot] == 1 else SOLID_FOR
         )
         door = door_at(you, eyes.doors)
-        if door is not None:
+        # not by its end: there a real door doesn't open either (by the hinge) - the logs: 3 real doors on
+        # one floor saved as fake, the way to an M16 guy cut off, 20 s walking about on the wrong side
+        if door is not None and not by_door_end(you, door):
             tried = (
                 eyes.scene,
                 door,
