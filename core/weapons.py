@@ -113,6 +113,12 @@ def held_gun(hand, names):
     return gun_frame(hand, names) is not None
 
 
+def gun_range(hand, names, most):
+    """How far the gun in your hand kills: "range" in weapon_names.json (a shotgun's pellets spread), else most."""
+    frame = gun_frame(hand, names)
+    return names[frame].get("range", most) if frame is not None else most
+
+
 def read_ammo(mem):
     """Ammo of the gun in your hand, or None (no chain can be read now). Ask only when you hold a gun."""
     for start, offsets, last in AMMO_CHAINS:

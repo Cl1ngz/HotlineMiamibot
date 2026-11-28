@@ -5,11 +5,20 @@ import math
 from core.danger import corner, cover, sees
 from core.path import cell_of, walk_steps
 from core.walls import can_see
-from core.weapons import choose_weapon, held_rank
+from core.weapons import choose_weapon, gun_range, held_rank
 
 from . import game
+from .act import reach_of
 from .boxes import Plan
-from .config import EMPTY_HANDS, GRAB_REACH, GUN_RANGE, GUN_RANK, REACH, THROW_RANGE
+from .config import (
+    EMPTY_HANDS,
+    FINISH_NEAR,
+    GRAB_REACH,
+    GUN_RANGE,
+    GUN_RANK,
+    REACH,
+    THROW_RANGE,
+)
 
 EXECUTE_WALK = 16  # walk this close to a lying enemy - inside act.py's EXECUTE_REACH (30), not at its edge
 ENEMY_SPEED = 180  # how fast an enemy runs
@@ -34,8 +43,8 @@ SWAP_STEPS = 10
 GUN_BEFORE = 0.5
 # this much ammo or less: a gun lying around (full) beats yours - swap when nobody's in sight
 LOW_AMMO = 1
-# with a gun: walk up to this far from the enemy, then stand and shoot (a bit inside act.py's GUN_RANGE)
-SHOOT_FROM = 0.8 * GUN_RANGE
+# with a gun: walk up to this part of its range from the enemy, then stand and shoot (a bit inside act.py's reach)
+SHOOT_FROM = 0.8
 MISSES = 2
 # no loaded gun and a gunman sees you: closer than this run at him (the logs: he shoots ~0.3 s after he sees
 # you, you run ~180/s), further - throw what you hold at him (it knocks him down), or hide
@@ -107,9 +116,16 @@ def decide(eyes, hands, now):
     an enemy behind a wall, the red arrow, the car, the stairs, a shown spot."""
     global hold_until
     you = eyes.you
-    # a loaded gun (ammo None = can't read it now: loaded)
-    armed = eyes.gun and eyes.ammo != 0
+    # a loaded gun (ammo None = can't read it now: loaded). A shotgun only for the ones it reaches: a gunman 200
+    # away it doesn't - for him you're unarmed, hide, wait by his corner (the logs: walked at a Gun 7 guy 234 away
+    # with a shotgun into a hall of gunmen, dead). Nobody in sight: armed with a long gun, not with a shotgun
+    loaded = eyes.gun and eyes.ammo != 0
     target_xy = eyes.spots.get(eyes.target)
+    reach = reach_of(eyes) if loaded else 0
+    armed = loaded and (
+        reach >= GUN_RANGE
+        or (target_xy is not None and math.dist(target_xy, you) <= reach)
+    )
     if target_xy is not None and not armed and not can_reach(eyes, target_xy, now):
         target_xy = None  # behind glass, no way round: a gun shoots through it, a bat doesn't - someone else
     weapons = [w for w in eyes.weapons if can_reach(eyes, w[:2], now)]
@@ -150,6 +166,10 @@ def decide(eyes, hands, now):
             ):
                 grab = (x, y)
                 break
+    if eyes.lying and enemy_far < FINISH_NEAR:
+        # one lies knocked down right here: finish him first (fists do it too) - in ~2 s he gets up and takes the
+        # gun lying by him (the logs: the bot went for a bat 44 away, he got up with a shotgun)
+        grab = None
     if grab is None and eyes.goals and not eyes.still:
         # floor clear: take the level's goal wherever it lies (the right button swaps it for the weapon)
         grab = min(eyes.goals, key=lambda xy: math.dist(xy, you))
@@ -256,7 +276,7 @@ def decide(eyes, hands, now):
             missed = hands.shot_at == eyes.target and hands.shots >= MISSES
             return Plan(
                 goal=target_xy,
-                close_enough=REACH if missed else SHOOT_FROM,
+                close_enough=REACH if missed else SHOOT_FROM * reach,
                 text=f"SHOOTING at an enemy {enemy_far:3.0f} away, ammo {eyes.ammo}"
                 + (", missed - closer" if missed else ""),
             )

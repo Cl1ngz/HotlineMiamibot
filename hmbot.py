@@ -68,6 +68,9 @@ def pause(err, eyes, hands, legs, now):
         eyes.stairs = None
         eyes.car = None
         eyes.arrow = None
+        # after a death you start with a new gun - the old one's ammo means nothing (the logs: a restart with
+        # 6 shells, the ammo unread for a moment, the old 0 kept: "THROWING the empty gun" at the first enemy)
+        eyes.ammo = None
         # (the legs' bumps stay: walk() forgets them on another floor - after a death here they're still true)
         eyes.next_scan = 0
         eyes.next_walls = 0

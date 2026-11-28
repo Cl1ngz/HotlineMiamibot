@@ -12,6 +12,7 @@ from core.hands import (
     release_left,
     release_right,
 )
+from core.weapons import gun_range
 
 from . import game
 from .config import (
@@ -67,6 +68,8 @@ EMPTY_REGRAB = 0.3
 # away behind a counter, 6 s of pushing, one press by hand took it). Too far, a weapon in hand flies away
 GRAB_STUCK_AFTER = 0.5
 GRAB_STUCK = 30
+# a shotgun kills sure only this close (the logs: 21 of 27 shots under 45 killed, about half further)
+SURE_SHOT = 45
 # the game executes on the PRESS of SPACE, not while held - so short taps, often (the enemy can be
 # finished ~0.4 s after he falls, a tap comes within EXEC_EVERY)
 EXEC_TAP = 0.05
@@ -131,7 +134,14 @@ def reach_of(eyes):
     """How close the target must be for a press: a gun with ammo shoots far, an empty gun never (it only
     clicks - plan.throw throws it), a melee weapon within REACH (a bit more when he runs at you)."""
     if eyes.gun:
-        return GUN_RANGE if eyes.ammo != 0 else 0
+        if eyes.ammo == 0:
+            return 0
+        reach = gun_range(eyes.hand, game.names, GUN_RANGE)
+        if reach < GUN_RANGE and eyes.target not in eyes.shooters:
+            # a shotgun at one without a gun: only up close - he can't hurt you from afar, a miss costs a
+            # shell and the pump (the logs: 4 misses at a walking bat guy 76-85 away, he came during the pump)
+            reach = min(reach, SURE_SHOT)
+        return reach
     return REACH + max(0.0, eyes.closing) * SWING_LEAD
 
 

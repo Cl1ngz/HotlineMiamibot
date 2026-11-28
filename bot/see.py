@@ -32,7 +32,7 @@ from core.weapons import (
 )
 
 from . import game
-from .config import GUN_RANK
+from .config import FINISH_NEAR, GUN_RANK
 
 SCAN_EVERY = 0.25  # the slow part: enemies, weapons, stairs, the car
 WALLS_EVERY = 2.0  # walls, sofas and fake doors never move
@@ -47,6 +47,8 @@ EXEC_SAFE = 200
 NEAREST_FIRST = 120
 # a gun in hand: the gunmen you see come first - unless one without a gun is this close (he hits first)
 MELEE_FIRST = 60
+# one knocked down within FINISH_NEAR is the target - unless someone standing is this close (he'd hit you meanwhile)
+FINISH_SAFE = 100
 CLOSING_EVERY = 0.1  # measure his run over this long (every frame is too jumpy: the same game frame read twice)
 # stairs lit this soon after you came, this close to you, are the ones you came by - they lead BACK
 ARRIVAL_TIME = 1.5
@@ -60,6 +62,8 @@ JUMP = 100  # you moved this far in one frame: a new floor, or the floor again a
 ARROW_KEEP = 2.0
 # someone dropped out of the enemies: his NEW card can be on the shelf only - look at all of it this long
 RESCAN_FOR = 0.2
+# the danger map: this many gunmen's sight worked out again a frame at most (~2 ms each)
+SIGHT_PER_FRAME = 2
 # nobody left that we know of: look this many cards around the table, not the usual AROUND (64) - after a
 # restart the last enemies and the car can lie further (the bot didn't see who killed it, then not the car)
 WIDE = 1024
@@ -236,15 +240,21 @@ def see(eyes, now):
             read_kind(shelf, card, 0, 0xA0), game.names
         ):
             eyes.shooters[card] = xy
-    # the danger map: what each of them sees (again only when he stepped into another cell)
+    # the danger map: what each of them sees (again only when he stepped into another cell). At most
+    # SIGHT_PER_FRAME of them a frame, the closest to you first - the others keep the old one a frame longer
+    # (~2 ms each; ten of them walking about made 40 ms frames)
     sight = {}
     changed = len(eyes.shooters) + len(eyes.sitters) != len(eyes.sight)  # one died
-    for card, xy in {**eyes.shooters, **eyes.sitters}.items():
+    budget = SIGHT_PER_FRAME
+    men = {**eyes.shooters, **eyes.sitters}
+    for card in sorted(men, key=lambda card: math.dist(men[card], eyes.you)):
+        xy = men[card]
         old = eyes.sight.get(card)
-        if old is not None and old[0] == cell_of(xy):
+        if old is not None and (old[0] == cell_of(xy) or budget == 0):
             sight[card] = old
         else:
             sight[card] = (cell_of(xy), seen_cells(xy, eyes.line_rows, eyes.blocked))
+            budget = max(0, budget - 1)
             changed = True
     eyes.sight = sight
     if changed:
@@ -272,7 +282,18 @@ def see(eyes, now):
         for card, xy in near.items()
         if card not in eyes.gunmen
     )
-    if eyes.gunmen and not melee_close:
+    # one knocked down right by you, nobody standing close enough to hit you meanwhile: him first - in ~2 s he
+    # gets up and takes the gun lying by him (the logs: left lying 14 away for one 183 away, up with a shotgun)
+    down = {
+        card: xy
+        for card, xy in eyes.spots.items()
+        if card not in eyes.threats and math.dist(xy, eyes.you) < FINISH_NEAR
+    }
+    if down and not any(
+        math.dist(xy, eyes.you) < FINISH_SAFE for xy in eyes.threats.values()
+    ):
+        pick = down
+    elif eyes.gunmen and not melee_close:
         pick = eyes.gunmen
     elif near:
         nearest = min(near, key=lambda card: math.dist(near[card], eyes.you))
@@ -281,6 +302,7 @@ def see(eyes, now):
         # a loaded gun kills a standing one with one click from afar: them first, the lying ones wait
         shoot = eyes.threats if eyes.gun and eyes.ammo != 0 else {}
         pick = danger or shoot or eyes.spots
+    eyes.target = lockon.choose_target(pick, eyes.you)
     eyes.target = lockon.choose_target(pick, eyes.you)
     eyes.lying = (
         eyes.target is not None and read_kind(shelf, eyes.target, 0, 0x10) in KNOCKED

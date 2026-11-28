@@ -23,6 +23,9 @@ DOOR_NEAR = 12  # you bumped this close to a door's box = you pushed that door
 # through, you and the gunmen see and shoot through. helpers_for_me/door_kinds on level 4: 0x1b standing (|),
 # 0x7e lying (-); the doors there are 0x20 and 0x67
 WINDOWS = (0x1B, 0x7E)
+# other levels' glass has other pictures (level 3's yellow walls: the bot hid from gunmen behind them as if they
+# were doors) - but every pane so far is 8 thick, every door 4: a plank this thick is glass, whatever its picture
+GLASS_THIN = (6, 12)
 
 
 def real_walls(mem, records, cards=None):
@@ -142,7 +145,7 @@ def plank_boxes(mem, cards, glass):
                 continue
             xy = (read_double(mem, card + X_OFF), read_double(mem, card + Y_OFF))
             box = read_box(mem, card, xy)
-            window = read_kind(mem, card, 1, 0x10) in WINDOWS
+            window = read_kind(mem, card, 1, 0x10) in WINDOWS or looks_like_glass(box)
         except OSError:
             continue
         # glass: every pane, whatever its shape. A door: a plank that isn't glass
@@ -150,6 +153,12 @@ def plank_boxes(mem, cards, glass):
         if wanted:
             boxes.add(box)  # a set: the table and the shelf can both have the same door
     return sorted(boxes)
+
+
+def looks_like_glass(box):
+    """A plank GLASS_THIN thick, at least DOOR_LONG[0] long - a glass pane, of any length (a door is 4 thick)."""
+    thin, long = sorted((box[2] - box[0], box[3] - box[1]))
+    return GLASS_THIN[0] <= thin <= GLASS_THIN[1] and long >= DOOR_LONG[0]
 
 
 def looks_like_door(box):
@@ -168,7 +177,7 @@ def box_cards(mem, cards):
             wall = read_kind(mem, card, 0, 0x14) == WALL
             xy = (read_double(mem, card + X_OFF), read_double(mem, card + Y_OFF))
             box = read_box(mem, card, xy)
-            window = read_kind(mem, card, 1, 0x10) in WINDOWS
+            window = read_kind(mem, card, 1, 0x10) in WINDOWS or looks_like_glass(box)
         except OSError:
             continue
         if wall or window or looks_like_door(box):
