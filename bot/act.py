@@ -86,6 +86,11 @@ STUCK_TAP_AFTER = 0.5  # you want to walk but nothing moved this long: a dialogu
 # you alone haven't moved this long while you want to walk, an empty gun in hand: throw it (the logs: 25 s in a
 # doorway with an empty Double Barrel, every key held in vain - the right button freed him at once)
 STUCK_THROW_AFTER = 2.0
+# you alone haven't moved this long while you want to walk, no gun in hand: the game holds you - click, this
+# often (the mask choice at a chapter's start: the level runs on under it, so the enemies move and it was no
+# "dialogue" - the logs: 16 s holding A, the masks went round and round)
+HELD_TAP_AFTER = 1.5
+HELD_TAP_EVERY = 1.0
 
 
 def click(hands, now):
@@ -193,7 +198,12 @@ def act(plan, eyes, hands, now):
             and hands.release_at is None
             and now >= hands.next_swing
             and (now >= hands.ready_at or eyes.hand == hands.at_rest)
-            and (not eyes.behind_door or far < DOOR_SWING)
+            # a door in the way: a swing hits it - a gun's shot too, by its edge and its open leaf (see.py
+            # DOOR_EDGE). Closer than DOOR_SWING it's open
+            and (
+                not (eyes.door_shot if eyes.gun else eyes.behind_door)
+                or far < DOOR_SWING
+            )
         ):
             start_swing(hands, eyes, now)
     # by a weapon we want: where you stand since when - you don't move closer: a counter, a wall's edge
@@ -206,10 +216,13 @@ def act(plan, eyes, hands, now):
         reach = GRAB_EMPTY
     else:
         reach = GRAB_REACH
+    # not while a gun's shot still plays: the game takes nothing then, and the cooldown held up the next press
+    # (the logs: pressed 0.34 s after a shotgun shot - nothing; GRAB_COOLDOWN, shot dead 7 from a Double Barrel)
     if plan.grab is not None and (
         math.dist(plan.grab, eyes.you) < reach
         and hands.right_up_at is None
         and now >= hands.next_grab
+        and (not eyes.gun or now >= hands.ready_at)
     ):
         press_right(game.mem, game.mem_rw)
         hands.right_up_at = now + HOLD
@@ -294,6 +307,15 @@ def act(plan, eyes, hands, now):
         hands.next_grab = now + GRAB_COOLDOWN
         hands.frozen_since = now
         print("\nSTUCK with an empty gun - threw it")
+    elif (
+        now - hands.frozen_since > HELD_TAP_AFTER
+        and not eyes.gun
+        and hands.release_at is None
+        and now >= hands.next_swing
+    ):
+        # LMB picks the mask shown - with fists or a bat at worst a swing at the air
+        click(hands, now)
+        hands.next_swing = now + HELD_TAP_EVERY
     # nothing to do and no enemy: a dialogue, the score screen - tap LMB now and then
     # (not while grabbing - the right button works there, LMB only punches the air; not with a gun - it'd fire)
     # (not while waiting for someone on purpose - plan.stand: the swing would be on its way when he comes)

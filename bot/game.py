@@ -9,7 +9,7 @@ from core.arrow import ArrowWatch
 from core.enemies import find_aim, find_me_card, load_rules
 from core.hands import find_button, find_look
 from core.memory import attach, open_rw
-from core.scenes import load_doors, load_scenes, load_trust
+from core.scenes import load_doors, load_scenes, load_solid, load_trust
 from core.weapons import load_names
 
 # at the start wait this long for the crosshair (find_look picks the look chain by it)
@@ -26,13 +26,15 @@ scenes = None
 fake_doors = None
 # floor names where the full map is right - no shortcut past the furniture there (walk() learns them)
 trust_full = None
+# floor name -> cells bumped into twice there, any run - solid (walk() learns them)
+solid = None
 # the red arrow: a little search every frame (core/arrow.py)
 watch = None
 
 
 def load():
     """Attach to the game and read the files - once, at the start."""
-    global mem, mem_rw, rules, names, scenes, fake_doors, trust_full, watch
+    global mem, mem_rw, rules, names, scenes, fake_doors, trust_full, solid, watch
     mem, regions, _static_regions = attach()
     mem_rw = open_rw()
     rules = load_rules()
@@ -40,6 +42,7 @@ def load():
     scenes = load_scenes()
     fake_doors = load_doors()
     trust_full = load_trust()
+    solid = load_solid()
     watch = ArrowWatch(mem, regions)
     if not rules:
         raise SystemExit(

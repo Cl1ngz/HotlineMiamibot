@@ -30,6 +30,7 @@ from core.weapons import (
     find_goals,
     find_weapons,
     gun_frame,
+    gun_range,
     held_gun,
     low_ammo,
     read_ammo,
@@ -65,6 +66,16 @@ SAME_SPOT = 10  # a gun this close to where our empty one lies is that one
 DOOR_TOUCH = 8
 DOOR_OPEN_FOR = 2.0
 STEP = 0.5  # you moved more than this since the last frame (an enemy: since the last look, every 0.1 s)
+# a gun's shot at someone by a door hits the door (the logs: 8 shotgun shells into doors, the plan "THROUGH THE
+# DOOR" a moment before or after): its box this much bigger (just past its end the shot hits the frame), and
+# DOOR_HOLD after he was behind it (it swings shut behind him). A spread gun, one without a gun DOOR_LEAF from a
+# door, you further: the open door's leaf sticks out of the doorway that far (its box stays where it's shut, the
+# leaf isn't known) - not closer than DOOR_LEAF_FROM (act.py's SURE_SHOT: there the shell gets him anyway).
+# A gunman: only a SHUT door stops the shot - through an open one he sees and shoots you too
+DOOR_EDGE = 6
+DOOR_HOLD = 0.3
+DOOR_LEAF = 32
+DOOR_LEAF_FROM = 45
 # the target this close to a door's box is in its doorway; walking at you faster than COMING (px/s) he comes
 IN_DOORWAY = 16
 COMING = 30
@@ -150,6 +161,39 @@ def sort_weapons(eyes, floor, now):
             # ours, almost empty: better than nothing, worse than any other gun (no swapping back and forth)
             low = any(math.dist((x, y), xy) < SAME_SPOT for xy in eyes.low_guns)
             eyes.weapons.append((x, y, GUN_RANK - 1 if low else GUN_RANK))
+
+
+def door_shot(eyes, now):
+    """Would a shot at the target hit a door? (see DOOR_EDGE)"""
+    xy = eyes.spots[eyes.target]
+    gunman = eyes.target in eyes.shooters
+    fake = game.fake_doors.get(eyes.scene, [])
+    doors = [
+        box
+        for box in (eyes.shut if gunman else eyes.doors) or []
+        if list(box) not in fake
+    ]
+    for box in doors:
+        # (you right by it: its own box - grown, every line from you would cross it)
+        grow = DOOR_EDGE if box_far(eyes.you, box) > DOOR_EDGE else 0
+        left, top, right, bottom = box
+        if crosses_box(
+            eyes.you, xy, (left - grow, top - grow, right + grow, bottom + grow)
+        ):
+            return True
+    if gunman:
+        return False
+    if eyes.behind_door_of == eyes.target and now - eyes.behind_door_at < DOOR_HOLD:
+        return True
+    spread = gun_range(eyes.hand, game.names, math.inf) < math.inf
+    return (
+        spread
+        and math.dist(xy, eyes.you) >= DOOR_LEAF_FROM
+        and any(
+            box_far(xy, box) < DOOR_LEAF and box_far(eyes.you, box) > DOOR_LEAF
+            for box in doors
+        )
+    )
 
 
 def update_doors(eyes, now):
@@ -268,14 +312,19 @@ def see(eyes, now):
                 + windows
                 + [tuple(box) for box in game.fake_doors.get(scene, [])]
             )
-            blocked = blocked_cells(boxes)
+            # + the cells the bot bumped into twice here, any run (solid.json): furniture the map doesn't know
+            solid = {tuple(cell) for cell in game.solid.get(scene, [])}
+            blocked = blocked_cells(boxes) | solid
             # only the wall pieces and the fake doors: walk() tries it when there's no other way. The furniture
             # (boxes not set at their own spot) and the "glass" (a thin plank) can be things you walk through:
             # on the street by the metro the white lines on the road were "glass", cutting the street in two -
             # no way to the dumpster (helpers_for_me/way_map). A solid one teaches itself by a bump
-            eyes.hard_blocked = blocked_cells(
-                [box for xy, box in walls if xy in pieces]
-                + [tuple(box) for box in game.fake_doors.get(scene, [])]
+            eyes.hard_blocked = (
+                blocked_cells(
+                    [box for xy, box in walls if xy in pieces]
+                    + [tuple(box) for box in game.fake_doors.get(scene, [])]
+                )
+                | solid
             )
             if blocked != eyes.blocked:
                 eyes.sight = {}  # other walls or glass: what the gunmen see, again
@@ -480,6 +529,9 @@ def see(eyes, now):
         for box in eyes.doors
         if list(box) not in game.fake_doors.get(eyes.scene, [])
     )
+    if eyes.behind_door:
+        eyes.behind_door_at, eyes.behind_door_of = now, eyes.target
+    eyes.door_shot = eyes.target is not None and door_shot(eyes, now)
     # how fast the target runs at you: his step along the line from him to you, per second (not your steps).
     # Where he was: in sight then, or behind a wall - one just come round a corner runs at you already (the logs:
     # a golf guy round the corner, 0 for his first look, the knife swung a frame late, dead)

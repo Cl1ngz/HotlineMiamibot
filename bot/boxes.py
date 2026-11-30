@@ -83,6 +83,10 @@ class Eyes:
     )  # {card: (x, y)} the standing ones you see with a gun
     lying: bool = False
     behind_door: bool = False
+    # a gun's shot at the target would hit a door (see.py DOOR_EDGE...), and when / at whom one was last behind one
+    door_shot: bool = False
+    behind_door_at: float = -math.inf
+    behind_door_of: int | None = None
     door_in_way: bool = (
         False  # a door close to the line from you to him: a shot may hit it
     )
@@ -180,6 +184,9 @@ class Legs:
     # the arrival the legs know about (a copy of eyes.arrived_at) and where you stood then
     arrived_at: float = -math.inf
     arrived_from: tuple = (0, 0)
+    # the last frame walk() ran (a gap = you were gone), and did the game hold you at the last arrival
+    walked_at: float = -math.inf
+    held_in: bool = True
     reaches: bool = True  # the last way found gets to the goal
     # going straight at a close goal: from where and since when you haven't moved, no straight until then
     straight_from: tuple = (0, 0)

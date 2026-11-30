@@ -12,6 +12,9 @@ DOORS_FILE = "doors.json"
 # full map is right - from the first try next time too (the logs: the flat's stairs, the shortcut went at the
 # railing, bump, back round - every run)
 TRUST_FILE = "trust.json"
+# floor name -> [[cx, cy], ...]: cells the bot bumped into twice on that floor (walk.py) - furniture the map
+# doesn't know (the logs: a sofa by a door, "cover" behind it - pushing into it while a gunman shot)
+SOLID_FILE = "solid.json"
 
 
 def scene_id(walls):
@@ -58,3 +61,16 @@ def load_trust():
 def save_trust(floors):
     with open(TRUST_FILE, "w") as f:
         json.dump(sorted(floors), f, indent=4)
+
+
+def load_solid():
+    """{floor name: [[cx, cy], ...]} of the cells learned solid - empty when none yet."""
+    if not os.path.exists(SOLID_FILE):
+        return {}
+    with open(SOLID_FILE) as f:
+        return json.load(f)
+
+
+def save_solid(cells):
+    with open(SOLID_FILE, "w") as f:
+        json.dump(cells, f, indent=4)

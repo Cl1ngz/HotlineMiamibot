@@ -14,6 +14,7 @@ from .config import (
     CAR_WAIT,
     EMPTY_HANDS,
     FINISH_NEAR,
+    GRAB_EMPTY,
     GRAB_REACH,
     GUN_RANGE,
     GUN_RANK,
@@ -27,6 +28,8 @@ BACK_STEP = 24  # back off this far at a time - less than walk.py's STRAIGHT, so
 # an enemy running at you faster than this, this close: he's CHARGING - meet him standing
 # (running into him doubles the speed you meet at, and in the logs he always hit first)
 CHARGE_SPEED = 60
+# a gun pressed this many times without a shot is empty (act.py counts the presses no shot came after)
+DRY_EMPTY = 2
 MEET_FAR = 150
 BACK_ROOM = (
     48  # backing off: only where there's this much free room (never back into a wall)
@@ -56,8 +59,9 @@ DOOR_STAND = 60
 SHOOT_FROM = 0.8
 MISSES = 2
 # no loaded gun and a gunman sees you: closer than this run at him (the logs: he shoots ~0.3 s after he sees
-# you, you run ~180/s), further - throw what you hold at him (it knocks him down), or hide
-CLOSE_IN = 80
+# you, you run ~180/s = ~54), further - throw what you hold at him (it knocks him down), or hide. Not 80: the
+# logs, two deaths running at one 58 and 69 away (a knife at a shotgun guy, fists at an M16 guy)
+CLOSE_IN = 50
 # throw at a gunman only this close - further hide, unless there's nowhere to (the logs, 30 throws: closer than
 # 104 10 of 11 hit him, 118-150 only 7 of 19 - twice the pipe gone at 147-150, fists under three gunmen)
 THROW_AT = 110
@@ -97,6 +101,17 @@ TAKEN_NEAR = 40
 CAR_EDGE = 8
 CAR_NEAR = 16
 SAME_GOAL = 4
+# a gunman sees you: only a weapon this close is worth it (one step and the press) - further, you walk about in
+# his sight (the logs: the knife thrown, then for an M16 64 away under an M16 guy 75 away - shot)
+GRAB_SEEN = GRAB_EMPTY
+# one without a gun runs at you: a weapon only if it's this much closer than him (0.5 = half his distance) -
+# they lie where the others died, on his way (the logs: an empty M16, a gun 68 away, the bat guy 70 away)
+GRAB_RUSH = 0.5
+# you stepped on the stairs: the new floor's walls come a moment later (the logs: 0.4-2 s) - a way worked out
+# with the last floor's walls went into a corner, 5-7 s pushing A there. Stand till they're read, this long
+# at most. Stepped on = this close to them
+STAIRS_ON = 12
+STAIRS_WAIT = 2.5
 
 # the gunman we wait for by his corner, and since when we stand there (inf = not there yet) - kept between
 # frames, like lockon.target
@@ -111,6 +126,9 @@ meeting_since = 0.0
 # the goals of the last look and your hand the last frame - to see one taken
 last_goals = []
 last_hand = None
+# the floor you stepped on the stairs on, and when (once a floor - if they took you nowhere, on to them again)
+stepped_on = None
+stepped_at = -math.inf
 
 
 # ↖  ↑ ↗
@@ -167,6 +185,7 @@ def decide(eyes, hands, now):
     The first that fits wins: a weapon (empty hands) or the level goal (floor clear), the enemy you see,
     an enemy behind a wall, the red arrow, the car, the stairs, a shown spot."""
     global hold_until, meeting, meeting_since, last_goals, last_hand
+    global stepped_on, stepped_at
     you = eyes.you
     for xy in last_goals:
         if math.dist(xy, you) < TAKEN_NEAR and not any(
@@ -178,6 +197,12 @@ def decide(eyes, hands, now):
     if last_hand in EMPTY_HANDS and eyes.hand not in EMPTY_HANDS:
         # empty hands just took a weapon - it lay where you stand (not a swing: that's from a weapon in hand)
         left_arrows.append((eyes.scene, you, now))
+    if eyes.hand != last_hand:
+        hands.dry_presses = 0  # another weapon in hand: its own clicks count
+    if eyes.gun and hands.dry_presses >= DRY_EMPTY:
+        # the gun was pressed DRY_EMPTY times and never fired: it's empty, whatever its ammo reads (the logs:
+        # "ammo ?", 8 clicks at two Double Barrel guys 124 -> 60 away, no shot, shot dead) - throw it, hide
+        eyes.ammo = 0
     last_hand = eyes.hand
     # a loaded gun (ammo None = can't read it now: loaded). A shotgun only for the ones it reaches: a gunman 200
     # away it doesn't - for him you're unarmed, hide, wait by his corner (the logs: walked at a Gun 7 guy 234 away
@@ -285,6 +310,23 @@ def decide(eyes, hands, now):
     if grab is None and eyes.goals and not eyes.still:
         # floor clear: take the level's goal wherever it lies (the right button swaps it for the weapon)
         grab = min(eyes.goals, key=lambda xy: math.dist(xy, you))
+    if (
+        grab is not None
+        and target_xy is not None
+        and not eyes.lying
+        and math.dist(grab, you) > GRAB_SEEN
+        and (
+            gunmen
+            or (
+                eyes.target not in eyes.shooters
+                and eyes.closing > CHARGE_SPEED
+                and math.dist(grab, you) > enemy_far * GRAB_RUSH
+            )
+        )
+    ):
+        # a gunman sees you, or one runs at you and the weapon isn't much closer: no walk for it - hide, throw
+        # what you hold, meet him (below)
+        grab = None
     if not eyes.still and (eyes.car is not None or now - eyes.cleared_at < CAR_WAIT):
         # the chapter is done: no more weapons, straight to the car (the logs: 0.7 s for a bat after the last
         # kill by the dumpster - Jacket threw up on the way; quick enough he doesn't). Right after the last kill
@@ -415,6 +457,21 @@ def decide(eyes, hands, now):
                     text=f"BACKING from a door, an enemy {enemy_far:3.0f} away coming",
                 )
         if (
+            loaded
+            and eyes.behind_door
+            and not eyes.lying
+            and eyes.target in eyes.shooters
+            and not waited(eyes.target, True, now)
+        ):
+            # a gunman behind a door, a loaded gun: walking into the door opens it in front of his gun (the logs:
+            # into a door at an M16 guy 122 away, at a shotgun guy 58 away - shot both times). Shut, it hides you:
+            # wait, he comes through it into your shot - AMBUSH_WAIT at most, then in anyway
+            return Plan(
+                stand=True,
+                text=f"WAITING for a gunman behind a door {enemy_far:3.0f} away, "
+                f"{AMBUSH_WAIT - (now - waiting_since):.1f} s",
+            )
+        if (
             eyes.behind_door
             and not eyes.lying
             and not (loaded and eyes.closing > CHARGE_SPEED)
@@ -435,9 +492,12 @@ def decide(eyes, hands, now):
                 throw=True,
                 text=f"THROWING the empty gun at an enemy {enemy_far:3.0f} away",
             )
-        # back off: he stands, the weapon isn't ready yet, and he'll be in reach before it is
+        # back off: he stands, the weapon isn't ready yet, and he'll be in reach before it is. Not from a gunman:
+        # stepping back in his sight he only shoots (the logs: backing 40 -> 58 from a shotgun guy, a pump and a
+        # knife - dead twice) - the weapon is ready soon, stand and hit him then
         if (
             not eyes.lying
+            and eyes.target not in eyes.shooters
             and time_left > 0
             and enemy_far < REACH + ENEMY_SPEED * time_left
         ):
@@ -463,11 +523,15 @@ def decide(eyes, hands, now):
             # A lying one can't be shot (bullets fly over him) - he gets executed like with fists.
             # Still up after MISSES shots: something's in the way (an open door) - walk up, act() fires on the way
             missed = hands.shot_at == eyes.target and hands.shots >= MISSES
+            # one without a gun by a door, the shot would hit it (see.py door_shot): act() holds fire - walk up,
+            # from close it gets him (standing at SHOOT_FROM you'd wait there for ever)
+            by_door = eyes.door_shot and eyes.target not in eyes.shooters
             return Plan(
                 goal=target_xy,
-                close_enough=REACH if missed else SHOOT_FROM * reach,
+                close_enough=REACH if missed or by_door else SHOOT_FROM * reach,
                 text=f"SHOOTING at an enemy {enemy_far:3.0f} away, ammo {eyes.ammo}"
-                + (", missed - closer" if missed else ""),
+                + (", missed - closer" if missed else "")
+                + (", by a door - closer" if by_door else ""),
             )
         return Plan(
             goal=target_xy,
@@ -476,6 +540,12 @@ def decide(eyes, hands, now):
             f"{enemy_far:3.0f} away ({len(eyes.spots)} in sight)",
         )
 
+    if eyes.scene == stepped_on and now - stepped_at < STAIRS_WAIT:
+        # just stepped on the stairs: the new floor's walls aren't read yet (see STAIRS_WAIT)
+        return Plan(
+            stand=True,
+            text=f"ON THE STAIRS - the new floor in a moment, {STAIRS_WAIT - (now - stepped_at):.1f} s",
+        )
     # one without a gun running at you behind a wall: stand, act() swings when he comes round the corner
     runners = {
         card: xy
@@ -589,6 +659,8 @@ def decide(eyes, hands, now):
         )
     # floor clear: go to GO! - but never to the stairs you came by, they lead back
     if eyes.stairs is not None and eyes.stairs != eyes.came_by:
+        if math.dist(eyes.stairs, you) < STAIRS_ON and stepped_on != eyes.scene:
+            stepped_on, stepped_at = eyes.scene, now
         return Plan(
             goal=eyes.stairs,
             close_enough=0,

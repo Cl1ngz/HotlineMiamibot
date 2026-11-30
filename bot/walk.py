@@ -4,7 +4,7 @@ import math
 
 from core.legs import hold, keys_toward, next_point
 from core.path import CELL, blocked_cells, cell_of, find_path
-from core.scenes import save_doors, save_trust
+from core.scenes import save_doors, save_solid, save_trust
 from core.walls import by_door_end, can_see, door_at
 
 from . import game
@@ -29,12 +29,21 @@ FORGET_AFTER = 8
 # the same cell bumped again on this floor (after it was forgotten, after a death): something solid the walls
 # don't know (a railing, a counter) - blocked this long, so the bot doesn't learn it again on every try
 SOLID_FOR = 120
+# ...and bumped into this many times on a floor (not by a door): saved in solid.json - blocked in every run
+# from then on (the logs: a sofa the map doesn't know, the bot "hid" behind it again after every death)
+SOLID_SAVE = 2
 # just arrived (a new floor, a restart): the game holds you still ~2 s, pushing then is no bump - at a chapter's
 # start ~7 s (the logs: 7 s on the start spot, his picture 0x10d for 0.5 s, then he walked; 3 fake bumps learned).
 # Bumps count again once you've moved from the arrival spot, or after SETTLE
 SETTLE = 8
-# not moving at all this long, whatever the keys: the game holds you - no bump, no door learned from it
-# (the logs: 25 s stuck in a doorway, two real doors saved as fake, then no way to the last guy)
+# ...but the game holds you only after a pause (a death, a floor behind a black screen, a chapter's start):
+# walk() not called this long before = you were gone. Off the stairs there's none - the new floor's walls are
+# read a moment later, and that counted as "just came" (the logs: pushing A into a wall the old floor's walls
+# didn't have, no bump learned for 7 s, twice)
+PAUSED = 0.3
+# not moving at all this long while you push: the game holds you - no bump, no door learned from it
+# (the logs: 25 s stuck in a doorway, two real doors saved as fake, then no way to the last guy). Standing
+# with no key held doesn't count (the logs: 2 s standing, then every push at once "frozen" - 7 s at a wall)
 FROZEN_FOR = 1.5
 # just arrived and nobody to fight: stand this long - the new floor's walls aren't read yet, a way found with the
 # last floor's walls goes anywhere (the logs: out of the metro onto the street, the way to the dumpster worked out
@@ -100,11 +109,14 @@ def walk(plan, eyes, legs, now):
     if legs.arrived_at != eyes.arrived_at:
         # just arrived: remember where - until you move from here the game may be holding you still
         legs.arrived_at, legs.arrived_from = eyes.arrived_at, you
+        legs.held_in = now - legs.walked_at > PAUSED
+    legs.walked_at = now
     settled = (
-        math.dist(you, legs.arrived_from) > MOVED_A_BIT
+        not legs.held_in
+        or math.dist(you, legs.arrived_from) > MOVED_A_BIT
         or now - legs.arrived_at > SETTLE
     )
-    if math.dist(you, legs.still_from) > MOVED_A_BIT:
+    if math.dist(you, legs.still_from) > MOVED_A_BIT or not legs.held:
         legs.still_from, legs.still_since = you, now
     frozen = now - legs.still_since > FROZEN_FOR
     keys = set()
@@ -234,6 +246,15 @@ def walk(plan, eyes, legs, now):
             game.trust_full.add(eyes.scene)
             save_trust(game.trust_full)
         door = door_at(you, eyes.doors)
+        cell = list(cell_of(point))
+        if (
+            legs.bumps[spot] >= SOLID_SAVE
+            and door is None
+            and cell not in game.solid.get(eyes.scene, [])
+        ):
+            game.solid.setdefault(eyes.scene, []).append(cell)
+            save_solid(game.solid)
+            print(f"\nSOLID at {point} - remembered for this floor ({eyes.scene})")
         # not by its end: there a real door doesn't open either (by the hinge) - the logs: 3 real doors on
         # one floor saved as fake, the way to an M16 guy cut off, 20 s walking about on the wrong side
         if door is not None and not by_door_end(you, door):
