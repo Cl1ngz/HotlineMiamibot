@@ -3,7 +3,16 @@
 # look_at() every frame, press/release_left/right(), key_down/up() - every chain starts at GAME
 import os
 
-from .memory import read_bytes, read_double, read_u32, write_double
+import numpy as np
+
+from .memory import (
+    load_address,
+    read_bytes,
+    read_double,
+    read_u32,
+    save_address,
+    write_double,
+)
 
 # start of every chain - a fixed address in the .exe
 GAME = 0xBB0D68
@@ -18,6 +27,19 @@ LOOK_CHAINS = [
     [0x248, 0x408],
     [0x2D0, 0x4E0],
 ]
+# the ones found so far go in a row: the first link 4 further, the second 0x30 nearer (0x238 -> 0x4C8,
+# 0x23C -> 0x498 ... 0x248 -> 0x408) - so the next ones of that row, both ways, are worth a try too.
+# find_look() checks each against the crosshair, a wrong one is never taken
+LOOK_CHAINS += [
+    [0x238 + 4 * step, 0x4C8 - 0x30 * step] for step in (-4, -3, -2, -1, 5, 6, 7, 8)
+]
+# none of them fits: scan_look() goes through the game's whole memory for the place that points at the
+# crosshair's X slot with a pointer to its Y slot 0x28 before it - and saves it in addresses.json
+SAVED_LOOK = "look"  # its name in addresses.json - tried first next time
+SLOT_HEAD = 0xAB8BF4  # every look slot starts with this (then 2, then the double at +8)
+SLOT_KIND = 2
+SCAN_CHUNK = 4 << 20  # the memory is read 4 MB at a time
+LOW_MEMORY = 1 << 32  # a 32-bit game: its pointers lead only below 4 GB
 LOOK_Y_BEFORE = 0x28  # Y's last link is 0x28 smaller than X's
 LOOK_NEAR = 0.5  # look and crosshair are the same number - 0.5 of room
 LOOK_X = ([0x3F4, 0x460], 0x8)  # find_look() puts the right chains here
@@ -70,12 +92,17 @@ def follow(mem, chain):
 
 
 def find_look(mem, aim):
-    """Pick the look chain for THIS launch: the first of LOOK_CHAINS whose two values are the crosshair's
-    X and Y (aim = (x, y) from find_aim). aim None (no crosshair in this scene): the first one that can be
-    read at all - a guess. Returns the chain it took, or None (none fits - run helpers_for_me/look_find).
+    """Pick the look chain for THIS launch: the saved one or the first of LOOK_CHAINS whose two values are the
+    crosshair's X and Y (aim = (x, y) from find_aim). None fits: scan_look() finds a new one and saves it.
+    aim None (no crosshair in this scene): the first one that can be read at all - a guess.
+    Returns the chain it took, or None (nothing fits even after the scan).
     """
     global LOOK_X, LOOK_Y
-    for chain in LOOK_CHAINS:
+    try:
+        saved = [load_address(SAVED_LOOK)]
+    except (OSError, KeyError, ValueError):
+        saved = []  # nothing found by scan_look() yet
+    for chain in saved + LOOK_CHAINS:
         x_chain = (chain, 0x8)
         y_chain = (chain[:-1] + [chain[-1] - LOOK_Y_BEFORE], 0x8)
         try:
@@ -86,7 +113,87 @@ def find_look(mem, aim):
         if aim is None or (abs(x - aim[0]) < LOOK_NEAR and abs(y - aim[1]) < LOOK_NEAR):
             LOOK_X, LOOK_Y = x_chain, y_chain
             return chain
-    return None
+    # no crosshair to look for, or mem is a photo (the blackbox's shelf): no scan
+    if aim is None or not isinstance(mem, int):
+        return None
+    print("no known look chain fits - looking through the game's memory (a few s)...")
+    holder = scan_look(mem, aim)
+    if holder is None:
+        return None
+    # one link from [GAME] straight to that place: [GAME] stays the same the whole launch
+    chain = [holder - read_u32(mem, GAME)]
+    save_address(SAVED_LOOK, chain)
+    print(f"found the look at {holder:#x} - saved in addresses.json")
+    LOOK_X = (chain, 0x8)
+    LOOK_Y = ([chain[0] - LOOK_Y_BEFORE], 0x8)
+    return chain
+
+
+def game_memory(mem):
+    """(start, end) of the game's own writable memory below 4 GB - where the look slots and their pointers live."""
+    pid = os.readlink(f"/proc/self/fd/{mem}").split("/")[2]  # mem is /proc/<pid>/mem
+    regions = []
+    with open(f"/proc/{pid}/maps") as f:
+        for line in f:
+            parts = line.split(None, 5)
+            path = parts[5].strip() if len(parts) == 6 else ""
+            # the game's own memory and the .exe's - skip other files and devices (the graphics card's
+            # memory is slow to read and has no slots)
+            mine = path in ("", "[heap]") or path.lower().endswith(".exe")
+            if not parts[1].startswith("rw") or not mine:
+                continue
+            start, end = (int(x, 16) for x in parts[0].split("-"))
+            if start < LOW_MEMORY:
+                regions.append((start, min(end, LOW_MEMORY)))
+    return regions
+
+
+def chunks(mem, regions):
+    """(address, bytes) of all the regions, SCAN_CHUNK at a time - the ones that can't be read are skipped."""
+    for start, end in regions:
+        for at in range(start, end, SCAN_CHUNK):
+            try:
+                yield at, os.pread(mem, min(SCAN_CHUNK, end - at), at)
+            except OSError:
+                continue
+
+
+def scan_look(mem, aim):
+    """Where the look X pointer sits in this launch (look_find showed it so: 0x257e870 -> X slot,
+    0x257e848 -> Y slot). Two passes through the memory: 1. slots (SLOT_HEAD, SLOT_KIND, a double)
+    whose double is the crosshair's X or Y, 2. a pointer to an X slot with a pointer to a Y slot 0x28
+    before it. None: nothing like that.
+    """
+    regions = game_memory(mem)
+    xs, ys = set(), set()
+    for at, data in chunks(mem, regions):
+        words = np.frombuffer(data[: len(data) // 8 * 8], "<u4")
+        doubles = words.view("<f8")
+        for value, out in ((aim[0], xs), (aim[1], ys)):
+            with np.errstate(invalid="ignore"):
+                j = np.nonzero(np.abs(doubles - value) < LOOK_NEAR)[0]
+            j = j[j >= 1]
+            # the slot starts 8 bytes before its double
+            j = j[(words[2 * j - 2] == SLOT_HEAD) & (words[2 * j - 1] == SLOT_KIND)]
+            out.update((at + 8 * j - 8).tolist())
+    if not xs or not ys:
+        return None
+    x_slots = np.array(sorted(xs), dtype="<u4")
+    found = []
+    for at, data in chunks(mem, regions):
+        words = np.frombuffer(data[: len(data) // 4 * 4], "<u4")
+        for i in np.nonzero(np.isin(words, x_slots))[0].tolist():
+            holder = at + 4 * i
+            try:
+                if read_u32(mem, holder - LOOK_Y_BEFORE) in ys:
+                    found.append(holder)
+            except OSError:
+                continue
+    if len(found) > 1:
+        print(
+            f"  {len(found)} places fit: {[hex(n) for n in found]} - taking the first"
+        )
+    return found[0] if found else None
 
 
 def find_button(mem):

@@ -88,7 +88,8 @@ AMBUSH_STEP = 64
 waiting_for = None
 waiting_since = math.inf
 hold_until = 0.0  # in cover until then (HOLD_COVER after the last HIDING)
-left_arrows = []  # (floor, xy) of the arrows we tapped ARROW_TRIES times for nothing
+# (floor, xy, when) of the arrows we tapped ARROW_TRIES times for nothing - left until you come to a floor again
+left_arrows = []
 
 
 # ↖  ↑ ↗
@@ -484,23 +485,26 @@ def decide(eyes, hands, now):
             text=f"HUNTING an enemy behind a wall {math.dist(goal, you):3.0f} away",
         )
     arrow = eyes.arrow
-    if arrow is not None and (
-        not can_reach(eyes, arrow, now)
-        or any(
-            floor == eyes.scene and math.dist(arrow, xy) < SAME_ARROW
-            for floor, xy in left_arrows
-        )
-    ):
-        arrow = None  # no way there, or tapped for nothing: the car, the stairs...
+    left = arrow is not None and any(
+        floor == eyes.scene
+        and when > eyes.arrived_at
+        and math.dist(arrow, xy) < SAME_ARROW
+        for floor, xy, when in left_arrows
+    )
+    # no way there (walk() found none lately): the car, the stairs first - and the arrow anyway when there's
+    # nothing else (below). Tapped for nothing since you came: left on this floor
+    far_arrow = arrow if arrow is not None and not left else None
+    if left or (arrow is not None and not can_reach(eyes, arrow, now)):
+        arrow = None
     if (
         arrow is not None
         and hands.use_goal is not None
         and math.dist(hands.use_goal, arrow) < SAME_ARROW
         and hands.use_taps >= ARROW_TRIES
     ):
-        left_arrows.append((eyes.scene, arrow))
+        left_arrows.append((eyes.scene, arrow, now))
         print(f"\nTHE ARROW at {arrow} stays after {ARROW_TRIES} taps - leaving it")
-        arrow = None
+        arrow = far_arrow = None
     if arrow is not None:
         return Plan(
             goal=arrow,
@@ -529,5 +533,15 @@ def decide(eyes, hands, now):
             goal=tuple(spot),
             close_enough=SPOT_WALK,
             text=f"TO THE SHOWN SPOT {math.dist(spot, you):3.0f} away",
+        )
+    if far_arrow is not None:
+        # an arrow walk() found no way to, and nothing else to do: go anyway - the way ends as close as it gets,
+        # and a new look comes every few steps (the logs: out of the metro, the arrow over the dumpster known,
+        # the bot stood by the car - "no enemy in sight")
+        return Plan(
+            goal=far_arrow,
+            close_enough=ARROW_WALK,
+            use=True,
+            text=f"TO THE ARROW (no way found) {math.dist(far_arrow, you):3.0f} away",
         )
     return Plan(text="no enemy in sight")

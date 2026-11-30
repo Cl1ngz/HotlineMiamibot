@@ -4,6 +4,8 @@
 # Draws the bot's map around you - the same blocked cells walk() uses - and the way find_path finds
 # from you to the car (or, with no car ready, to the crosshair). One character = one 16 x 16 cell:
 #   @  you     G  the goal     *  the way     #  wall (the bot knows it)     .  free floor
+#   s  furniture / rubble (a wall-layer box not set at its own spot) - the bot walks through it only when
+#      there's no other way     g  glass     F  a door saved as never opening (doors.json)     D  a door
 #   o  a wall-layer card the map does NOT know (no box) - if the way goes through o's, that's the hole
 #
 #   python -m helpers_for_me.way_map         the bot must NOT run (stand where it got stuck)
@@ -14,7 +16,7 @@ from core.memory import X_OFF, Y_OFF, attach, read_double, read_kind, table_reco
 from core.path import blocked_cells, cell_of, find_path
 from core.scenes import load_doors, scene_id
 from core.stairs import find_car
-from core.walls import WALL, door_boxes, read_box, real_walls
+from core.walls import WALL, door_boxes, read_box, real_walls, wall_pieces, window_boxes
 
 WIDE = 1024  # cards this far around the table (at the end of a level things sit far from it)
 MARGIN = 6  # cells drawn around you and the goal
@@ -29,11 +31,28 @@ if me is None:
 you = (read_double(mem, me + X_OFF), read_double(mem, me + Y_OFF))
 cards = shelf_cards(mem, records, WIDE)
 
-# the bot's map: the same boxes see.py blocks (walls + sofas + the fake doors of this floor)
+# the bot's map: the same boxes see.py blocks (walls + sofas + glass + the fake doors of this floor)
 walls = real_walls(mem, records, cards)
-fake = load_doors().get(scene_id(walls), [])
-blocked = blocked_cells([box for xy, box in walls] + [tuple(box) for box in fake])
+fake = [tuple(box) for box in load_doors().get(scene_id(walls), [])]
+windows = window_boxes(mem, cards)
+blocked = blocked_cells([box for xy, box in walls] + windows + fake)
+pieces = set(wall_pieces(walls))
+hard = blocked_cells([box for xy, box in walls if xy in pieces])
+glass = blocked_cells(windows)
+fake_cells = blocked_cells(fake)
 doors = set(blocked_cells(list(door_boxes(mem, cards))))
+print(f"floor {scene_id(walls)}: {len(walls)} wall-layer boxes ({len(pieces)} wall pieces), {len(windows)} glass, "
+      f"{len(fake)} fake doors {fake}")
+# what the "glass" is: its layer (card +0x14) and picture (folder +0x10) - a real pane or a line on the floor?
+for card in cards:
+    try:
+        xy = (read_double(mem, card + X_OFF), read_double(mem, card + Y_OFF))
+        box = read_box(mem, card, xy)
+        if box in windows:
+            print(f"  glass {box} at ({xy[0]:.0f},{xy[1]:.0f}): layer {read_kind(mem, card, 0, 0x14):#x}"
+                  f"  picture {read_kind(mem, card, 1, 0x10):#x}")
+    except OSError:
+        continue
 
 goal = find_car(mem, records, cards)
 what = "the car"
@@ -81,8 +100,14 @@ for cy in range(y0, y1 + 1):
             row.append("G")
         elif cell in way:
             row.append("*")
-        elif cell in blocked:
+        elif cell in fake_cells:
+            row.append("F")
+        elif cell in glass:
+            row.append("g")
+        elif cell in hard:
             row.append("#")
+        elif cell in blocked:
+            row.append("s")
         elif cell in doors:
             row.append("D")
         elif cell in unknown:

@@ -28,6 +28,10 @@ SOLID_FOR = 120
 # start ~7 s (the logs: 7 s on the start spot, his picture 0x10d for 0.5 s, then he walked; 3 fake bumps learned).
 # Bumps count again once you've moved from the arrival spot, or after SETTLE
 SETTLE = 8
+# just arrived and nobody to fight: stand this long - the new floor's walls aren't read yet, a way found with the
+# last floor's walls goes anywhere (the logs: out of the metro onto the street, the way to the dumpster worked out
+# with the metro's walls - the bot walked off the street into the empty dark, bumped there for a minute)
+ARRIVAL_STILL = 1.0
 # a door pushed this many times on a floor that never opened = a fake one, a wall for good (doors.json)
 # (not after one push: a dialogue stops you at a real door too); two bumps closer than DOOR_AGAIN = one try
 DOOR_TRIES = 2
@@ -93,6 +97,8 @@ def walk(plan, eyes, legs, now):
         or now - legs.arrived_at > SETTLE
     )
     keys = set()
+    if now - eyes.arrived_at < ARRIVAL_STILL and eyes.target is None:
+        goal = None  # (see ARRIVAL_STILL) - no way searched now, nothing marked "no way" either
     point = None  # the path point we push toward this frame (None = not walking along a path)
     straight = False  # going straight at the goal this frame (no path)
     if goal is not None and math.dist(goal, you) > plan.close_enough:
@@ -114,8 +120,8 @@ def walk(plan, eyes, legs, now):
                     for cell, until in legs.learned.items()
                     if until > now and (until != math.inf or cell in fakes)
                 }
-                avoid = eyes.blocked
                 # lit stairs that aren't the goal: walk around them
+                stairs_cells = set()
                 if eyes.stairs is not None and goal != eyes.stairs:
                     x, y = eyes.stairs
                     box = (
@@ -124,7 +130,8 @@ def walk(plan, eyes, legs, now):
                         x + STAIRS_SIZE,
                         y + STAIRS_SIZE,
                     )
-                    avoid = avoid | blocked_cells([box])
+                    stairs_cells = set(blocked_cells([box]))
+                avoid = eyes.blocked | stairs_cells
                 fire = eyes.crossfire if eyes.gun and eyes.ammo != 0 else eyes.fire
                 legs.path = find_path(
                     you,
@@ -159,6 +166,21 @@ def walk(plan, eyes, legs, now):
                         print(
                             "\nthe bumps cut the goal off - forgot them, taking the way through"
                         )
+                if cell_of(legs.path[-1]) != cell_of(goal):
+                    # no way past every box of the walls' layer and the glass: past the wall pieces only then -
+                    # through the furniture and the "glass", a solid one teaches itself by a bump (the logs: out of
+                    # the metro the white lines on the road were "glass" across the street - "no way" to the
+                    # dumpster, the bot went off the street into the empty dark)
+                    soft = find_path(
+                        you,
+                        goal,
+                        eyes.hard_blocked | stairs_cells | set(legs.learned),
+                        costly=fire,
+                        extra=FIRE_COST,
+                        area=eyes.area,
+                    )
+                    if cell_of(soft[-1]) == cell_of(goal):
+                        legs.path = soft
                 # no way to the goal (the way ends at the cell closest to it): tell decide() to leave it a while
                 legs.reaches = cell_of(legs.path[-1]) == cell_of(goal)
                 if not legs.reaches:

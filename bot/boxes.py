@@ -22,6 +22,8 @@ class Eyes:
     enemies: set = field(default_factory=set)
     lines: list = field(default_factory=list)
     blocked: set = field(default_factory=set)
+    # the same without the furniture - walk() tries it when there's no other way
+    hard_blocked: set = field(default_factory=set)
     weapons: list = field(default_factory=list)
     # our empty guns: where they lie (never pick them up again), our almost empty ones (only with empty hands),
     # and the one that just left the hand (frame, when, empty?) - it lands a moment later; the guns on the floor

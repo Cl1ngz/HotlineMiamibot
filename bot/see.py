@@ -70,6 +70,7 @@ COMING = 30
 # you were seen this recently: you're not hidden (every frame is ~0.017 s)
 SEEN_LATELY = 0.1
 JUMP = 100  # you moved this far in one frame: a new floor, or the floor again after a death
+JUMP_WALLS = 0.5  # ...then the walls are read again this much later
 # the arrow isn't found in some frames (the logs: to the arrow, to the stairs, to the arrow... every second):
 # keep where it pointed this long
 ARROW_KEEP = 2.0
@@ -223,6 +224,7 @@ def see(eyes, now):
             scene = scene_id(walls)
             if scene != eyes.scene:
                 eyes.arrived_at = now
+                eyes.no_way = {}
                 eyes.empty_guns = []
                 eyes.low_guns = []
                 eyes.opened = {}
@@ -248,6 +250,15 @@ def see(eyes, now):
                 + [tuple(box) for box in game.fake_doors.get(scene, [])]
             )
             blocked = blocked_cells(boxes)
+            # only the wall pieces and the fake doors: walk() tries it when there's no other way. The furniture
+            # (boxes not set at their own spot) and the "glass" (a thin plank) can be things you walk through:
+            # on the street by the metro the white lines on the road were "glass", cutting the street in two -
+            # no way to the dumpster (helpers_for_me/way_map). A solid one teaches itself by a bump
+            pieces = set(wall_pieces(walls))
+            eyes.hard_blocked = blocked_cells(
+                [box for xy, box in walls if xy in pieces]
+                + [tuple(box) for box in game.fake_doors.get(scene, [])]
+            )
             if blocked != eyes.blocked:
                 eyes.sight = {}  # other walls or glass: what the gunmen see, again
             eyes.blocked = blocked
@@ -298,6 +309,13 @@ def see(eyes, now):
         # the floor from its start again (after a death): our guns lie elsewhere, the doors are shut
         eyes.low_guns = []
         eyes.opened = {}
+        # ...or another floor with no pause (out of the metro to the street): its walls again in a moment - not
+        # at once, the last floor's cards are still in memory then (read with them, the street had the metro's
+        # walls: the way to the dumpster went off the street). The table's wall count changing reads them too
+        eyes.box_cards = []
+        eyes.next_walls = now + JUMP_WALLS
+        # and where walk() found no way: those were cells of the last floor
+        eyes.no_way = {}
     eyes.you_moved = math.dist(you, eyes.you) > STEP
     eyes.you = you
     eyes.you_seen_at = now
