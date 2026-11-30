@@ -83,6 +83,9 @@ NEW_USE = 20  # the goal moved this far: a new thing to use (the arrow bobs ~3)
 # turns, the camera jumped between them (on the way to the dumpster)
 USE_LOOK = 48
 STUCK_TAP_AFTER = 0.5  # you want to walk but nothing moved this long: a dialogue holds you - click it away
+# you alone haven't moved this long while you want to walk, an empty gun in hand: throw it (the logs: 25 s in a
+# doorway with an empty Double Barrel, every key held in vain - the right button freed him at once)
+STUCK_THROW_AFTER = 2.0
 
 
 def click(hands, now):
@@ -271,10 +274,26 @@ def act(plan, eyes, hands, now):
         now - hands.still_since > STUCK_TAP_AFTER
         and hands.release_at is None
         and now >= hands.next_swing
+        # not with a loaded gun - it fires (the logs: a whole M16, 24 shots, into a wall)
+        and not (eyes.gun and eyes.ammo != 0)
     ):
         # everything has stood still for a while: a dialogue - click it on
         click(hands, now)
         hands.next_swing = now + USE_EVERY
+    if not wants_to_walk or math.dist(eyes.you, hands.frozen_at) > MOVED_A_BIT:
+        hands.frozen_at, hands.frozen_since = eyes.you, now
+    elif (
+        now - hands.frozen_since > STUCK_THROW_AFTER
+        and eyes.gun
+        and eyes.ammo == 0
+        and hands.right_up_at is None
+        and now >= hands.next_grab
+    ):
+        press_right(game.mem, game.mem_rw)
+        hands.right_up_at = now + HOLD
+        hands.next_grab = now + GRAB_COOLDOWN
+        hands.frozen_since = now
+        print("\nSTUCK with an empty gun - threw it")
     # nothing to do and no enemy: a dialogue, the score screen - tap LMB now and then
     # (not while grabbing - the right button works there, LMB only punches the air; not with a gun - it'd fire)
     # (not while waiting for someone on purpose - plan.stand: the swing would be on its way when he comes)

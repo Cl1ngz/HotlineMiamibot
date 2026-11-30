@@ -24,3 +24,5 @@ FINISH_NEAR = 60
 MOVED_A_BIT = 2
 # a gun with ammo beats every melee weapon (ranks 1-4 in weapon_names.json); an empty one is worth nothing
 GUN_RANK = 100
+# the last kill: the car lights up ~0.2 s later - this long no weapon trip, the car looked for every frame
+CAR_WAIT = 0.4

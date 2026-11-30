@@ -124,6 +124,45 @@ def window_boxes(mem, cards):
     return plank_boxes(mem, cards, glass=True)
 
 
+# a pane with an end this close to a wall piece (or to a pane set in one) is glass. The white lines on the metro
+# street have a pane's shape but lie in the open: as "glass" they cut the street, the way to the car went round
+GLASS_END = 8
+
+
+def set_in_walls(panes, walls):
+    """The panes with an end at one of the wall boxes, or at a pane that has one (a long window = panes in a row)."""
+    kept = []
+    anchors = list(walls)
+    left = list(panes)
+    found = True
+    while found:
+        found = False
+        for pane in list(left):
+            if any(touches(end, box) for end in plank_ends(pane) for box in anchors):
+                kept.append(pane)
+                anchors.append(pane)
+                left.remove(pane)
+                found = True
+    return kept
+
+
+def plank_ends(box):
+    """Two boxes GLASS_END long just past both ends of a plank."""
+    left, top, right, bottom = box
+    if right - left >= bottom - top:  # lying (-)
+        first = (left - GLASS_END, top, left, bottom)
+        last = (right, top, right + GLASS_END, bottom)
+    else:  # standing (|)
+        first = (left, top - GLASS_END, right, top)
+        last = (left, bottom, right, bottom + GLASS_END)
+    return first, last
+
+
+def touches(a, b):
+    """Do the boxes a and b overlap or touch?"""
+    return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
+
+
 def pane_lines(boxes):
     """A line along the middle of each plank (a glass pane, a shut door), 1 longer at both ends (so two panes in
     a row overlap - a look through the point where they meet would go between them). For the gunmen: they don't

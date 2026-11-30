@@ -8,6 +8,10 @@ import os
 SCENES_FILE = "scenes.json"  # floor name -> [x, y]: walk there when there's nothing else to do (the masks' room)
 # floor name -> boxes of the doors that never open there (hmbot pushed them twice and they didn't)
 DOORS_FILE = "doors.json"
+# floor names where the shortcut past the furniture bumped into a box the full map knew (walk.py): there the
+# full map is right - from the first try next time too (the logs: the flat's stairs, the shortcut went at the
+# railing, bump, back round - every run)
+TRUST_FILE = "trust.json"
 
 
 def scene_id(walls):
@@ -41,3 +45,16 @@ def load_doors():
 def save_doors(doors):
     with open(DOORS_FILE, "w") as f:
         json.dump(doors, f, indent=4)
+
+
+def load_trust():
+    """{floor name, ...} where the full map is right - empty when none yet."""
+    if not os.path.exists(TRUST_FILE):
+        return set()
+    with open(TRUST_FILE) as f:
+        return set(json.load(f))
+
+
+def save_trust(floors):
+    with open(TRUST_FILE, "w") as f:
+        json.dump(sorted(floors), f, indent=4)

@@ -20,6 +20,7 @@ from core.walls import (
     door_boxes,
     pane_lines,
     real_walls,
+    set_in_walls,
     wall_lines,
     wall_pieces,
     window_boxes,
@@ -36,7 +37,7 @@ from core.weapons import (
 
 from . import game
 from .act import GRAB_STUCK
-from .config import FINISH_NEAR, GUN_RANK
+from .config import CAR_WAIT, FINISH_NEAR, GUN_RANK
 
 SCAN_EVERY = 0.25  # the slow part: enemies, weapons, stairs, the car
 WALLS_EVERY = 2.0  # walls, sofas and fake doors never move
@@ -88,6 +89,8 @@ WIDE_EVERY = 0.5
 # memory pieces (1 MB each) the arrow search looks through a frame when there's nothing else to do
 ARROW_HURRY = 4
 wide_at = {"enemies": 0.0, "car": 0.0}
+# how many "glass" lay in the open last time (printed when it changes)
+loose = {"count": 0}
 
 
 def sort_weapons(eyes, floor, now):
@@ -244,7 +247,16 @@ def see(eyes, now):
             eyes.lines = wall_lines(wall_pieces(walls))
             eyes.area = area_of([xy for xy, box in walls])  # the box the ways stay in
             eyes.doors = door_boxes(shelf, eyes.box_cards)
-            windows = window_boxes(shelf, eyes.box_cards)
+            # glass only where it's set in a wall: the white lines on the metro street have a pane's shape but
+            # lie in the open - as glass they cut the street, the way to the car went round into a wall (the logs)
+            pieces = set(wall_pieces(walls))
+            panes = window_boxes(shelf, eyes.box_cards)
+            windows = set_in_walls(panes, [box for xy, box in walls if xy in pieces])
+            if len(panes) - len(windows) != loose["count"]:
+                loose["count"] = len(panes) - len(windows)
+                print(
+                    f"\n{loose['count']} of {len(panes)} glass panes lie in the open - not glass"
+                )
             # what the gunmen can't see through: walls AND glass (you shoot through glass, they don't) - and the
             # shut doors, added below every frame
             sight_lines = eyes.lines + pane_lines(windows)
@@ -261,7 +273,6 @@ def see(eyes, now):
             # (boxes not set at their own spot) and the "glass" (a thin plank) can be things you walk through:
             # on the street by the metro the white lines on the road were "glass", cutting the street in two -
             # no way to the dumpster (helpers_for_me/way_map). A solid one teaches itself by a bump
-            pieces = set(wall_pieces(walls))
             eyes.hard_blocked = blocked_cells(
                 [box for xy, box in walls if xy in pieces]
                 + [tuple(box) for box in game.fake_doors.get(scene, [])]
@@ -274,7 +285,9 @@ def see(eyes, now):
         eyes.next_scan = now + SCAN_EVERY
     # the stairs, the car, the weapons, the goals: every SCAN_EVERY too, but half of it after the enemies (~6 ms
     # and ~8 ms - in one frame the loop was slow 4 times a second)
-    if now >= eyes.next_items:
+    # the last one just died: the car lights up a moment later - look for it every frame till then
+    car_soon = not eyes.still and eyes.car is None and now - eyes.cleared_at < CAR_WAIT
+    if now >= eyes.next_items or car_soon:
         records = shelf.records
         items_from = time.perf_counter()
         # stairs lit right after you came, right next to you = the ones you came by; when they go off and
@@ -290,7 +303,7 @@ def see(eyes, now):
             eyes.came_by = None
         eyes.stairs = stairs
         # nobody left: the car can lie further than the usual shelf (after a restart too) - look WIDE
-        wide = not eyes.still and now >= wide_at["car"]
+        wide = not eyes.still and (now >= wide_at["car"] or car_soon)
         if wide:
             wide_at["car"] = now + WIDE_EVERY
         car = find_car(
@@ -360,7 +373,10 @@ def see(eyes, now):
         eyes.lost_gun = (old_gun, now, old_ammo == 0)
 
     # still = enemies RIGHT NOW (a body drops out at once); someone dropped out -> rescan the shelf for a moment
-    eyes.still = [card for card in eyes.enemies if is_enemy(shelf, card, game.rules)]
+    still = [card for card in eyes.enemies if is_enemy(shelf, card, game.rules)]
+    if eyes.still and not still:
+        eyes.cleared_at = now  # the last one just died
+    eyes.still = still
     if len(eyes.still) < len(eyes.enemies):
         eyes.rescan_until = now + RESCAN_FOR
     # who you see, who of them stands (can hit you), who stands close enough to reach you during an execution

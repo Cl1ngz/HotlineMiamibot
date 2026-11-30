@@ -11,6 +11,7 @@ from . import game
 from .act import GRAB_STUCK, reach_of
 from .boxes import Plan
 from .config import (
+    CAR_WAIT,
     EMPTY_HANDS,
     FINISH_NEAR,
     GRAB_REACH,
@@ -92,6 +93,9 @@ MEET_HIDDEN_FOR = 1.5
 # a goal (the briefcase) gone from this close to you: you took it - the arrow over its spot stays a while, it's
 # nothing to use (the logs: 2.3 s swinging the briefcase at it). The same where empty hands took a weapon
 TAKEN_NEAR = 40
+# a car standing off the room (x or y under this): walk to the room's edge under it, from this close at it
+CAR_EDGE = 8
+CAR_NEAR = 16
 SAME_GOAL = 4
 
 # the gunman we wait for by his corner, and since when we stand there (inf = not there yet) - kept between
@@ -281,9 +285,10 @@ def decide(eyes, hands, now):
     if grab is None and eyes.goals and not eyes.still:
         # floor clear: take the level's goal wherever it lies (the right button swaps it for the weapon)
         grab = min(eyes.goals, key=lambda xy: math.dist(xy, you))
-    if eyes.car is not None and not eyes.still:
+    if not eyes.still and (eyes.car is not None or now - eyes.cleared_at < CAR_WAIT):
         # the chapter is done: no more weapons, straight to the car (the logs: 0.7 s for a bat after the last
-        # kill by the dumpster - Jacket threw up on the way; quick enough he doesn't)
+        # kill by the dumpster - Jacket threw up on the way; quick enough he doesn't). Right after the last kill
+        # the car isn't lit yet: no weapon then either (the logs: a bat 38 away, 30 px the wrong way)
         grab = None
     if grab is not None:
         return Plan(
@@ -544,9 +549,13 @@ def decide(eyes, hands, now):
         )
     if eyes.car is not None:
         # the chapter is done: drive away - beats any stairs (some stay lit) and any arrow (the logs: by the
-        # store's counter, over the guy by the dumpster - the bot went there first)
+        # store's counter, over the guy by the dumpster - the bot went there first). A car off the room's edge
+        # (the metro: y -28): to the spot in the room under it first, then at it - the way went along the
+        # outside of the top edge, the bot pushed into the edge 40 px short and threw up
+        x, y = eyes.car
+        under = (max(x, CAR_EDGE), max(y, CAR_EDGE))
         return Plan(
-            goal=eyes.car,
+            goal=eyes.car if math.dist(under, you) < CAR_NEAR else under,
             close_enough=0,
             text=f"TO THE CAR {math.dist(eyes.car, you):3.0f} away",
         )

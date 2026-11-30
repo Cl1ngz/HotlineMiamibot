@@ -58,6 +58,7 @@ class Eyes:
         -math.inf
     )  # when the arrow was found last (see.py keeps it ARROW_KEEP)
     arrived_at: float = -math.inf
+    cleared_at: float = -math.inf  # when the last enemy of the floor died
     came_by: tuple | None = None
     rescan_until: float = (
         0  # until when enemies are looked for on the whole shelf every frame
@@ -146,6 +147,9 @@ class Hands:
     # while grabbing: where you stand, since when (only you - not moving by a weapon: press from further)
     stood_at: tuple = (0, 0)
     stood_since: float = 0
+    # while you want to walk: where you (only you) stand, since when
+    frozen_at: tuple = (0, 0)
+    frozen_since: float = 0
 
 
 @dataclass
@@ -163,6 +167,9 @@ class Legs:
     # pushing toward the path point: from where and since when
     pushed_from: tuple = (0, 0)
     pushed_since: float = 0
+    # where you stand since when, whatever the keys (not moving at all for long = the game holds you)
+    still_from: tuple = (0, 0)
+    still_since: float = 0
     scene: str = ""  # the floor `learned` is about (another floor = forget it)
     bumps: dict = field(
         default_factory=dict

@@ -4,7 +4,7 @@ import math
 
 from core.legs import hold, keys_toward, next_point
 from core.path import CELL, blocked_cells, cell_of, find_path
-from core.scenes import save_doors
+from core.scenes import save_doors, save_trust
 from core.walls import by_door_end, can_see, door_at
 
 from . import game
@@ -14,9 +14,11 @@ STAIRS_SIZE = (
     16  # walk around lit stairs that aren't the goal (stepping on them = another floor)
 )
 REPLAN = 0.5  # seconds between two searches for the way
-# nobody left: the way past the wall pieces only wins when the usual one is this much longer (in cells)
-DETOUR = 1.5
-DETOUR_CELLS = 8
+# nobody left: the way past the wall pieces wins when the usual one is longer by more than this (in cells).
+# Not much: the usual one went round the floor's edge, 4 cells longer, into a wall the map doesn't know
+# (the logs: to the metro's car, stuck at (40, 176) 0.6 s - Jacket threw up 100 short of the car)
+DETOUR = 1.0
+DETOUR_CELLS = 2
 # the goal this close and you can see it: straight there, no path (the path ends in the MIDDLE of a 16x16
 # cell - up to 11 from the weapon, too far to pick it up)
 STRAIGHT = 32
@@ -31,6 +33,9 @@ SOLID_FOR = 120
 # start ~7 s (the logs: 7 s on the start spot, his picture 0x10d for 0.5 s, then he walked; 3 fake bumps learned).
 # Bumps count again once you've moved from the arrival spot, or after SETTLE
 SETTLE = 8
+# not moving at all this long, whatever the keys: the game holds you - no bump, no door learned from it
+# (the logs: 25 s stuck in a doorway, two real doors saved as fake, then no way to the last guy)
+FROZEN_FOR = 1.5
 # just arrived and nobody to fight: stand this long - the new floor's walls aren't read yet, a way found with the
 # last floor's walls goes anywhere (the logs: out of the metro onto the street, the way to the dumpster worked out
 # with the metro's walls - the bot walked off the street into the empty dark, bumped there for a minute)
@@ -99,6 +104,9 @@ def walk(plan, eyes, legs, now):
         math.dist(you, legs.arrived_from) > MOVED_A_BIT
         or now - legs.arrived_at > SETTLE
     )
+    if math.dist(you, legs.still_from) > MOVED_A_BIT:
+        legs.still_from, legs.still_since = you, now
+    frozen = now - legs.still_since > FROZEN_FOR
     keys = set()
     if now - eyes.arrived_at < ARRIVAL_STILL and eyes.target is None:
         goal = None  # (see ARRIVAL_STILL) - no way searched now, nothing marked "no way" either
@@ -165,7 +173,10 @@ def walk(plan, eyes, legs, now):
                     )
                     if cell_of(soft[-1]) == cell_of(goal) and (
                         not reaches
-                        or len(legs.path) > DETOUR * len(soft) + DETOUR_CELLS
+                        or (
+                            eyes.scene not in game.trust_full
+                            and len(legs.path) > DETOUR * len(soft) + DETOUR_CELLS
+                        )
                     ):
                         legs.path = soft
                     elif not reaches and bumps:
@@ -210,13 +221,18 @@ def walk(plan, eyes, legs, now):
             you,
             now,
         )  # not pushing, or moving fine: count again
-    elif now - legs.pushed_since > BUMP_AFTER and settled:
+    elif now - legs.pushed_since > BUMP_AFTER and settled and not frozen:
         # that cell is blocked for a while - for long if we bumped into it before on this floor
         spot = (eyes.scene, cell_of(point))
         legs.bumps[spot] = legs.bumps.get(spot, 0) + 1
         legs.learned[cell_of(point)] = now + (
             FORGET_AFTER if legs.bumps[spot] == 1 else SOLID_FOR
         )
+        if cell_of(point) in eyes.blocked and eyes.scene not in game.trust_full:
+            # a box the full map knew: on this floor that map is right, the shortcut past the furniture isn't
+            # (the logs: in the flat, 6 bumps in a row along a counter, one cell at a time) - saved for next time
+            game.trust_full.add(eyes.scene)
+            save_trust(game.trust_full)
         door = door_at(you, eyes.doors)
         # not by its end: there a real door doesn't open either (by the hinge) - the logs: 3 real doors on
         # one floor saved as fake, the way to an M16 guy cut off, 20 s walking about on the wrong side
@@ -239,7 +255,7 @@ def walk(plan, eyes, legs, now):
     # going straight at the goal and not moving: the same, for the cell one step toward it
     if not straight or math.dist(you, legs.straight_from) > MOVED_A_BIT:
         legs.straight_from, legs.straight_since = you, now
-    elif now - legs.straight_since > BUMP_AFTER and settled:
+    elif now - legs.straight_since > BUMP_AFTER and settled and not frozen:
         far = math.dist(goal, you)
         step = (
             you[0] + (goal[0] - you[0]) / far * CELL,
