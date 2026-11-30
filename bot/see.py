@@ -82,6 +82,12 @@ SLOW_SEE = 0.012  # see() took longer than this (s): print which part it was
 # nobody left that we know of: look this many cards around the table, not the usual AROUND (64) - after a
 # restart the last enemies and the car can lie further (the bot didn't see who killed it, then not the car)
 WIDE = 1024
+# nobody left: the WIDE look (enemies past the usual shelf, the car) only this often - ~7 ms each, every scan
+# of a clear floor was slow
+WIDE_EVERY = 0.5
+# memory pieces (1 MB each) the arrow search looks through a frame when there's nothing else to do
+ARROW_HURRY = 4
+wide_at = {"enemies": 0.0, "car": 0.0}
 
 
 def sort_weapons(eyes, floor, now):
@@ -192,9 +198,10 @@ def see(eyes, now):
     took, clock = {}, time.perf_counter()
     # enemies from the whole shelf: every SCAN_EVERY, and EVERY frame for a moment after someone dropped out
     if now >= eyes.next_scan or now < eyes.rescan_until:
-        scan_cards = (
-            shelf.cards if eyes.still else shelf_cards(shelf, shelf.records, WIDE)
-        )
+        wide = not eyes.still and now >= wide_at["enemies"]
+        if wide:
+            wide_at["enemies"] = now + WIDE_EVERY
+        scan_cards = shelf_cards(shelf, shelf.records, WIDE) if wide else shelf.cards
         found = {r for r in scan_cards if is_enemy(shelf, r, game.rules)}
         # the ones we already follow stay, even when they're outside the usual shelf
         eyes.enemies = found | {r for r in eyes.still if is_enemy(shelf, r, game.rules)}
@@ -283,15 +290,21 @@ def see(eyes, now):
             eyes.came_by = None
         eyes.stairs = stairs
         # nobody left: the car can lie further than the usual shelf (after a restart too) - look WIDE
-        eyes.car = find_car(
-            shelf,
-            records,
-            shelf.cards if eyes.still else shelf_cards(shelf, records, WIDE),
+        wide = not eyes.still and now >= wide_at["car"]
+        if wide:
+            wide_at["car"] = now + WIDE_EVERY
+        car = find_car(
+            shelf, records, shelf_cards(shelf, records, WIDE) if wide else shelf.cards
         )
+        # one past the usual shelf stays known between the WIDE looks (pause() forgets it)
+        if car is not None or wide or eyes.still:
+            eyes.car = car
         sort_weapons(eyes, find_weapons(shelf, shelf.cards), now)
         eyes.goals = find_goals(shelf, shelf.cards)
         # the next look half a scan after the enemies' (now + SCAN_EVERY lands in the same frame as theirs)
-        eyes.next_items = max(now + SCAN_EVERY / 2, eyes.next_scan - SCAN_EVERY / 2)
+        eyes.next_items = eyes.next_scan - SCAN_EVERY / 2
+        if eyes.next_items <= now:
+            eyes.next_items += SCAN_EVERY
         took["items"] = time.perf_counter() - items_from
     # every frame: table cards that just became enemies (new, or a sitting one stood up) - now, not next scan
     cards = table_cards(shelf)
@@ -451,18 +464,27 @@ def see(eyes, now):
         for box in eyes.doors
         if list(box) not in game.fake_doors.get(eyes.scene, [])
     )
-    # how fast the target runs at you: his step along the line from him to you, per second (not your steps)
+    # how fast the target runs at you: his step along the line from him to you, per second (not your steps).
+    # Where he was: in sight then, or behind a wall - one just come round a corner runs at you already (the logs:
+    # a golf guy round the corner, 0 for his first look, the knife swung a frame late, dead)
     if now - eyes.last_seen_at >= CLOSING_EVERY:
-        eyes.closing = 0.0
-        if eyes.target in eyes.last_spots:
-            (x0, y0), (x1, y1) = eyes.last_spots[eyes.target], eyes.spots[eyes.target]
+        eyes.closing = eyes.nearing = 0.0
+        was = eyes.last_spots.get(eyes.target, eyes.last_hidden.get(eyes.target))
+        if was is not None:
+            (x0, y0), (x1, y1) = was, eyes.spots[eyes.target]
             far = math.dist((x1, y1), eyes.you)
+            took_for = now - eyes.last_seen_at
             if far > 0:
                 eyes.closing = (
                     ((x1 - x0) * (eyes.you[0] - x1) + (y1 - y0) * (eyes.you[1] - y1))
                     / far
-                    / (now - eyes.last_seen_at)
+                    / took_for
                 )
+                # your step back from him eats his run (the logs: backing off with a knife, he followed
+                # 39 away - 5 swings at the air, each "ready later", backing on). A step at him doesn't count:
+                # walking up to one who stands, the swing came too early
+                toward = (math.dist(eyes.last_you, (x1, y1)) - far) / took_for
+                eyes.nearing = eyes.closing + min(0.0, toward)
         # how fast each one comes at you, behind a wall too (px/s, >0 = closer) - decide() waits round the
         # corner for a gunman on his way to you
         eyes.coming = {
@@ -473,7 +495,13 @@ def see(eyes, now):
             for card, xy in eyes.hidden.items()
             if card in eyes.last_hidden
         }
+        eyes.running = {
+            card: math.dist(eyes.last_hidden[card], xy) / (now - eyes.last_seen_at)
+            for card, xy in eyes.hidden.items()
+            if card in eyes.last_hidden
+        }
         eyes.last_spots, eyes.last_hidden = dict(eyes.spots), dict(eyes.hidden)
+        eyes.last_you = eyes.you
         eyes.last_seen_at = now
     # one without a gun coming at you through a door: a door between you, or he's in its doorway - with a gun
     # decide() steps back from it, a shot may hit the door (the logs: the next floor's start, a pipe guy
@@ -489,8 +517,16 @@ def see(eyes, now):
             )
         )
     )
-    # the red arrow only when nobody is left (not needed in a fight, and it costs a little every frame)
-    arrow = None if eyes.still else game.watch.update(now)
+    # the red arrow only when nobody is left (not needed in a fight, and it costs a little every frame), not with
+    # the car ready (decide() goes to it first). Nothing else to go to: search harder - the bot only stands
+    # meanwhile (the logs: 1 MB a frame, 2.8 s standing out of the building before the arrow to the dumpster)
+    if eyes.still or eyes.car is not None:
+        arrow = None
+    else:
+        # a frame that read the enemies, the items or the walls already searches no new memory
+        busy = any(part != "sight" for part in took)
+        pieces = 0 if busy else 1 if eyes.stairs is not None else ARROW_HURRY
+        arrow = game.watch.update(now, pieces)
     if arrow is not None:
         eyes.arrow, eyes.arrow_seen_at = arrow, now
     elif eyes.still or now - eyes.arrow_seen_at > ARROW_KEEP:

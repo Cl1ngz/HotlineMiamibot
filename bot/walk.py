@@ -14,6 +14,9 @@ STAIRS_SIZE = (
     16  # walk around lit stairs that aren't the goal (stepping on them = another floor)
 )
 REPLAN = 0.5  # seconds between two searches for the way
+# nobody left: the way past the wall pieces only wins when the usual one is this much longer (in cells)
+DETOUR = 1.5
+DETOUR_CELLS = 8
 # the goal this close and you can see it: straight there, no path (the path ends in the MIDDLE of a 16x16
 # cell - up to 11 from the weapon, too far to pick it up)
 STRAIGHT = 32
@@ -145,32 +148,13 @@ def walk(plan, eyes, legs, now):
                 bumps = {
                     cell for cell, until in legs.learned.items() if until != math.inf
                 }
-                if bumps and cell_of(legs.path[-1]) != cell_of(goal):
-                    # the goal can't be reached - because of the bumps? A bump may make you walk AROUND
-                    # something, never cut the goal off (a frozen game looks like a bump too): forget them
-                    free = find_path(
-                        you,
-                        goal,
-                        avoid | (set(legs.learned) - bumps),
-                        costly=fire,
-                        extra=FIRE_COST,
-                        area=eyes.area,
-                    )
-                    if cell_of(free[-1]) == cell_of(goal):
-                        legs.path = free
-                        legs.learned = {
-                            cell: until
-                            for cell, until in legs.learned.items()
-                            if cell not in bumps
-                        }
-                        print(
-                            "\nthe bumps cut the goal off - forgot them, taking the way through"
-                        )
-                if cell_of(legs.path[-1]) != cell_of(goal):
+                reaches = cell_of(legs.path[-1]) == cell_of(goal)
+                if not reaches or not eyes.still:
                     # no way past every box of the walls' layer and the glass: past the wall pieces only then -
-                    # through the furniture and the "glass", a solid one teaches itself by a bump (the logs: out of
-                    # the metro the white lines on the road were "glass" across the street - "no way" to the
-                    # dumpster, the bot went off the street into the empty dark)
+                    # through the furniture and the "glass", a solid one teaches itself by a bump. Tried BEFORE
+                    # forgetting the bumps. Nobody left: tried with a way too - a much shorter one wins (the logs:
+                    # the road's lines read as glass, the way to the car went round the floor's corner, 3 times
+                    # the bot vanished there for 4 s)
                     soft = find_path(
                         you,
                         goal,
@@ -179,8 +163,32 @@ def walk(plan, eyes, legs, now):
                         extra=FIRE_COST,
                         area=eyes.area,
                     )
-                    if cell_of(soft[-1]) == cell_of(goal):
+                    if cell_of(soft[-1]) == cell_of(goal) and (
+                        not reaches
+                        or len(legs.path) > DETOUR * len(soft) + DETOUR_CELLS
+                    ):
                         legs.path = soft
+                    elif not reaches and bumps:
+                        # cut off even so - because of the bumps? A bump may make you walk AROUND something,
+                        # never cut the goal off (a frozen game looks like a bump too): forget them
+                        free = find_path(
+                            you,
+                            goal,
+                            avoid | (set(legs.learned) - bumps),
+                            costly=fire,
+                            extra=FIRE_COST,
+                            area=eyes.area,
+                        )
+                        if cell_of(free[-1]) == cell_of(goal):
+                            legs.path = free
+                            legs.learned = {
+                                cell: until
+                                for cell, until in legs.learned.items()
+                                if cell not in bumps
+                            }
+                            print(
+                                "\nthe bumps cut the goal off - forgot them, taking the way through"
+                            )
                 # no way to the goal (the way ends at the cell closest to it): tell decide() to leave it a while
                 legs.reaches = cell_of(legs.path[-1]) == cell_of(goal)
                 if not legs.reaches:

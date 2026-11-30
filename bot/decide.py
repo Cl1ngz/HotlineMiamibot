@@ -82,6 +82,17 @@ AMBUSH_NEAR = 160
 # ...only by a corner this close to you: further the way to it goes at him (the logs: 20 toward a Gun 7 guy
 # coming out of a door, shot)
 AMBUSH_STEP = 64
+# one without a gun behind a wall running (not walking, ~60) at you, closer than MEET_FAR: stand, he comes round
+# the corner into your swing - walking at him you meet twice as fast and he hits first (the logs: a golf guy ran
+# 134 -> 26 round a wall, the bot walked at him with a knife, dead). Faster than RUN_MAX is a jump (a new floor),
+# and at most MEET_HIDDEN_FOR - one who runs about elsewhere doesn't hold you up
+RUN_SPEED = 100
+RUN_MAX = 400
+MEET_HIDDEN_FOR = 1.5
+# a goal (the briefcase) gone from this close to you: you took it - the arrow over its spot stays a while, it's
+# nothing to use (the logs: 2.3 s swinging the briefcase at it). The same where empty hands took a weapon
+TAKEN_NEAR = 40
+SAME_GOAL = 4
 
 # the gunman we wait for by his corner, and since when we stand there (inf = not there yet) - kept between
 # frames, like lockon.target
@@ -90,6 +101,12 @@ waiting_since = math.inf
 hold_until = 0.0  # in cover until then (HOLD_COVER after the last HIDING)
 # (floor, xy, when) of the arrows we tapped ARROW_TRIES times for nothing - left until you come to a floor again
 left_arrows = []
+# the one running at you behind a wall we stand for, and since when
+meeting = None
+meeting_since = 0.0
+# the goals of the last look and your hand the last frame - to see one taken
+last_goals = []
+last_hand = None
 
 
 # ↖  ↑ ↗
@@ -145,8 +162,19 @@ def decide(eyes, hands, now):
     """What we want this frame -> a Plan. Looks at eyes (and hands: when the weapon is ready), never at the game.
     The first that fits wins: a weapon (empty hands) or the level goal (floor clear), the enemy you see,
     an enemy behind a wall, the red arrow, the car, the stairs, a shown spot."""
-    global hold_until
+    global hold_until, meeting, meeting_since, last_goals, last_hand
     you = eyes.you
+    for xy in last_goals:
+        if math.dist(xy, you) < TAKEN_NEAR and not any(
+            math.dist(xy, goal) < SAME_GOAL for goal in eyes.goals
+        ):
+            # taken: its arrow counts as one we left
+            left_arrows.append((eyes.scene, xy, now))
+    last_goals = list(eyes.goals)
+    if last_hand in EMPTY_HANDS and eyes.hand not in EMPTY_HANDS:
+        # empty hands just took a weapon - it lay where you stand (not a swing: that's from a weapon in hand)
+        left_arrows.append((eyes.scene, you, now))
+    last_hand = eyes.hand
     # a loaded gun (ammo None = can't read it now: loaded). A shotgun only for the ones it reaches: a gunman 200
     # away it doesn't - for him you're unarmed, hide, wait by his corner (the logs: walked at a Gun 7 guy 234 away
     # with a shotgun into a hall of gunmen, dead). Nobody in sight: armed with a long gun, not with a shotgun
@@ -253,6 +281,10 @@ def decide(eyes, hands, now):
     if grab is None and eyes.goals and not eyes.still:
         # floor clear: take the level's goal wherever it lies (the right button swaps it for the weapon)
         grab = min(eyes.goals, key=lambda xy: math.dist(xy, you))
+    if eyes.car is not None and not eyes.still:
+        # the chapter is done: no more weapons, straight to the car (the logs: 0.7 s for a bat after the last
+        # kill by the dumpster - Jacket threw up on the way; quick enough he doesn't)
+        grab = None
     if grab is not None:
         return Plan(
             grab=grab,
@@ -320,10 +352,11 @@ def decide(eyes, hands, now):
             return Plan(
                 goal=spot,
                 close_enough=CORNER_NEAR,
+                stand=True,
                 text=f"AMBUSH a gunman coming {far:3.0f} away",
             )
         # his corner is further: stand where he doesn't see you - walking there goes at him
-        return Plan(text=f"WAITING for a gunman coming {far:3.0f} away")
+        return Plan(stand=True, text=f"WAITING for a gunman coming {far:3.0f} away")
     # in cover: let them come here (act() still swings at anyone in reach). A gunman sees you = it's no cover:
     # run at him or throw, below (the logs: 0.4 s standing 74 from a Double Barrel who saw the bot). One lies
     # knocked down = finish him first (the logs: 2.5 s in cover 83 from one, he got up and took an M16) - but
@@ -341,7 +374,7 @@ def decide(eyes, hands, now):
         and not (target_xy is not None and enemy_far < FIGHT_NEAR)
         and not (empty_gun and enemy_far < THROW_RANGE)
     ):
-        return Plan(text=f"HOLDING cover, {hold_until - now:.1f} s")
+        return Plan(stand=True, text=f"HOLDING cover, {hold_until - now:.1f} s")
 
     if target_xy is not None:
         if (
@@ -355,8 +388,9 @@ def decide(eyes, hands, now):
         ):
             # before the door too: following him through it took the bot into a hall of gunmen (the logs)
             return Plan(
+                stand=True,
                 text=f"LETTING him go {enemy_far:3.0f} away - gunmen about, "
-                f"{AMBUSH_WAIT - (now - waiting_since):.1f} s"
+                f"{AMBUSH_WAIT - (now - waiting_since):.1f} s",
             )
         if (
             loaded
@@ -437,6 +471,29 @@ def decide(eyes, hands, now):
             f"{enemy_far:3.0f} away ({len(eyes.spots)} in sight)",
         )
 
+    # one without a gun running at you behind a wall: stand, act() swings when he comes round the corner
+    runners = {
+        card: xy
+        for card, xy in eyes.hidden.items()
+        if card not in eyes.spots
+        and card not in eyes.shooters
+        and card not in eyes.sitters
+        and RUN_SPEED < eyes.running.get(card, 0) < RUN_MAX
+        and eyes.coming.get(card, 0) > 0
+        and math.dist(xy, you) < MEET_FAR
+    }
+    if not runners:
+        meeting = None
+    else:
+        card = min(runners, key=lambda card: math.dist(runners[card], you))
+        if card != meeting:
+            meeting, meeting_since = card, now
+        if now - meeting_since < MEET_HIDDEN_FOR:
+            return Plan(
+                stand=True,
+                text=f"MEETING one running at you behind a wall "
+                f"{math.dist(runners[card], you):3.0f} away, {eyes.running[card]:3.0f}/s",
+            )
     if eyes.hidden:
         # not the ones walk() found no way to (behind glass...) - unless there's nobody else
         pool = {
@@ -469,6 +526,7 @@ def decide(eyes, hands, now):
                     return Plan(
                         goal=spot,
                         close_enough=CORNER_NEAR,
+                        stand=True,
                         text=f"WAITING by the corner for a gunman, "
                         f"{AMBUSH_WAIT - (now - waiting_since):.1f} s",
                     )
@@ -483,6 +541,14 @@ def decide(eyes, hands, now):
             goal=goal,
             close_enough=0,
             text=f"HUNTING an enemy behind a wall {math.dist(goal, you):3.0f} away",
+        )
+    if eyes.car is not None:
+        # the chapter is done: drive away - beats any stairs (some stay lit) and any arrow (the logs: by the
+        # store's counter, over the guy by the dumpster - the bot went there first)
+        return Plan(
+            goal=eyes.car,
+            close_enough=0,
+            text=f"TO THE CAR {math.dist(eyes.car, you):3.0f} away",
         )
     arrow = eyes.arrow
     left = arrow is not None and any(
@@ -511,13 +577,6 @@ def decide(eyes, hands, now):
             close_enough=ARROW_WALK,
             use=True,
             text=f"TO THE ARROW {math.dist(arrow, you):3.0f} away",
-        )
-    if eyes.car is not None:
-        # the chapter is done: drive away (beats any stairs - some stay lit)
-        return Plan(
-            goal=eyes.car,
-            close_enough=0,
-            text=f"TO THE CAR {math.dist(eyes.car, you):3.0f} away",
         )
     # floor clear: go to GO! - but never to the stairs you came by, they lead back
     if eyes.stairs is not None and eyes.stairs != eyes.came_by:

@@ -15,6 +15,10 @@ HALF = 8  # you're 16x16, so your middle stays 8 away from every box
 # Without it the gunmen's cells sent the search round the OUTSIDE of the building: 5000 cells, ~17 ms, and
 # no way found at all
 AREA_MARGIN = 3
+# ...but not past the room's left and top edge (x, y = 0): nobody's middle stands left of / above the first
+# cell's (the logs: the metro's street - the way to the car went round the floor's left edge at x = 0, bumps
+# all the way). Only when the walls are inside the room themselves
+ROOM_EDGE = 1
 
 
 def cell_of(xy):
@@ -52,9 +56,15 @@ def area_of(points):
     cells = [cell_of(point) for point in points]
     if not cells:
         return None
+    left = min(x for x, y in cells) - AREA_MARGIN
+    top = min(y for x, y in cells) - AREA_MARGIN
+    if left + AREA_MARGIN >= ROOM_EDGE:
+        left = max(left, ROOM_EDGE)
+    if top + AREA_MARGIN >= ROOM_EDGE:
+        top = max(top, ROOM_EDGE)
     return (
-        min(x for x, y in cells) - AREA_MARGIN,
-        min(y for x, y in cells) - AREA_MARGIN,
+        left,
+        top,
         max(x for x, y in cells) + AREA_MARGIN,
         max(y for x, y in cells) + AREA_MARGIN,
     )

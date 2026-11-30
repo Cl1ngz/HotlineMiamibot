@@ -268,12 +268,21 @@ def spot(xy):
     return "-" if xy is None else f"({xy[0]:4.0f},{xy[1]:4.0f})"
 
 
+next_look_pick = 0.0
+
+
 def read_look():
+    global next_look_pick
     try:
         return read_double(mem, follow(mem, hands.LOOK_X)), read_double(
             mem, follow(mem, hands.LOOK_Y)
         )
     except OSError:
+        # a look chain from before the crosshair showed: pick it again now and then
+        now = time.monotonic()
+        if now >= next_look_pick:
+            next_look_pick = now + 5.0
+            hands.find_look(game, find_aim(game))
         return None
 
 

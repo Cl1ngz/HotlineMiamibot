@@ -18,7 +18,8 @@ SIZE = 16  # the arrow is a 16x16 square
 BELOW = 27  # the thing it points at is this far from its middle, toward the tip
 BOB = 10  # a live arrow moves at most this much between two looks
 BLOCK = 1 << 20  # found an arrow -> watch the 1 MB around it
-CHUNK = 4 << 20  # searching all memory: 4 MB a frame, so the bot never stops for long
+# searching all memory: 1 MB a frame (4 MB took ~5 ms of every frame with nobody left)
+CHUNK = 1 << 20
 LOOK_EVERY = 0.1  # seconds between looks at the known blocks (the bob needs a moment)
 GONE_AFTER = 0.6  # no live arrow this long = no arrow
 
@@ -108,8 +109,9 @@ class ArrowWatch:
             for address, *_ in arrows(read_words(self.mem, at, size), at):
                 self.blocks.add(address - address % BLOCK)
 
-    def update(self, now):
-        """(x, y) of what the arrow points at, or None (no arrow)."""
+    def update(self, now, pieces=1):
+        """(x, y) of what the arrow points at, or None (no arrow). pieces: how many CHUNKs of memory to search
+        for a new arrow this frame, when none is live."""
         if now - self.last_at >= LOOK_EVERY:
             found = {}
             for block in self.blocks:
@@ -130,11 +132,12 @@ class ArrowWatch:
             self.last, self.last_at = found, now
         if now - self.seen_live > GONE_AFTER:
             self.xy = None
-            # no live arrow in the known blocks: search the next piece of memory for new ones
-            at, size = self.pieces[self.next_piece]
-            for address, *_ in arrows(read_words(self.mem, at, size), at):
-                self.blocks.add(address - address % BLOCK)
-            self.next_piece = (self.next_piece + 1) % len(self.pieces)
+            # no live arrow in the known blocks: search the next pieces of memory for new ones
+            for _ in range(pieces):
+                at, size = self.pieces[self.next_piece]
+                for address, *_ in arrows(read_words(self.mem, at, size), at):
+                    self.blocks.add(address - address % BLOCK)
+                self.next_piece = (self.next_piece + 1) % len(self.pieces)
         if self.xy is None:
             return None
         # what it points at: BELOW further along the tip

@@ -88,11 +88,16 @@ class Eyes:
     # seen and not lying = can hit you; how fast the target runs at you (px/s, >0 = toward you)
     threats: dict = field(default_factory=dict)
     closing: float = 0.0
+    # his run at you less your steps away from him (backing off) - what the swing's lead counts
+    nearing: float = 0.0
     # {card: px/s} how fast each one comes at you, behind a wall too (>0 = closer)
     coming: dict = field(default_factory=dict)
-    # the spots (and everyone's, behind walls too) a moment ago and when - to see how they move
+    # {card: px/s} how fast each one moves at all, any way (walking ~60, running at you ~120-190)
+    running: dict = field(default_factory=dict)
+    # the spots (and everyone's, behind walls too) and you a moment ago, and when - to see how they move
     last_spots: dict = field(default_factory=dict)
     last_hidden: dict = field(default_factory=dict)
+    last_you: tuple = (0, 0)
     last_seen_at: float = 0.0
     # the danger map: {card: (x, y)} of the standing gunmen and the sitters (weapon unknown), seen or not,
     # what each one sees {card: (his cell, {cells})}, all those cells together, the lines they can't see through
@@ -192,4 +197,6 @@ class Plan:
     use: bool = False  # at the goal tap LMB on it (what the arrow points at)
     # throw what you hold at the target once he's in THROW_RANGE (an empty gun, a bat at a gunman)
     throw: bool = False
+    # standing still on purpose, waiting for someone: no idle LMB taps (a swing at the air when he comes)
+    stand: bool = False
     text: str = ""  # the status line

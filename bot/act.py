@@ -79,6 +79,9 @@ USE_REACH = 24
 USE_EVERY = 0.3
 USE_LEFT = 3  # empty hands and this many LMB taps did nothing -> try the right button (a thing to TAKE)
 NEW_USE = 20  # the goal moved this far: a new thing to use (the arrow bobs ~3)
+# the crosshair goes on the thing to use only this close - from afar the bot's writes and the game's mouse took
+# turns, the camera jumped between them (on the way to the dumpster)
+USE_LOOK = 48
 STUCK_TAP_AFTER = 0.5  # you want to walk but nothing moved this long: a dialogue holds you - click it away
 
 
@@ -132,7 +135,8 @@ def swing_done(hands, now):
 
 def reach_of(eyes):
     """How close the target must be for a press: a gun with ammo shoots far, an empty gun never (it only
-    clicks - plan.throw throws it), a melee weapon within REACH (a bit more when he runs at you)."""
+    clicks - plan.throw throws it), a melee weapon within REACH (a bit more when he runs at you - not while
+    you back off at his pace: then the swing hit the air)."""
     if eyes.gun:
         if eyes.ammo == 0:
             return 0
@@ -142,7 +146,7 @@ def reach_of(eyes):
             # shell and the pump (the logs: 4 misses at a walking bat guy 76-85 away, he came during the pump)
             reach = min(reach, SURE_SHOT)
         return reach
-    return REACH + max(0.0, eyes.closing) * SWING_LEAD
+    return REACH + max(0.0, eyes.nearing) * SWING_LEAD
 
 
 def let_go(hands, now):
@@ -223,9 +227,9 @@ def act(plan, eyes, hands, now):
         hands.right_up_at = now + HOLD
         hands.next_grab = now + GRAB_COOLDOWN
     if plan.use:
-        look_at(
-            game.mem, game.mem_rw, plan.goal
-        )  # the crosshair on it - a throw flies there
+        if math.dist(plan.goal, eyes.you) <= USE_LOOK:
+            # the crosshair on it - a throw flies there
+            look_at(game.mem, game.mem_rw, plan.goal)
         if hands.use_goal is None or math.dist(plan.goal, hands.use_goal) > NEW_USE:
             # a new thing to use: start with the left button again
             hands.use_goal, hands.use_taps = plan.goal, 0
@@ -273,11 +277,13 @@ def act(plan, eyes, hands, now):
         hands.next_swing = now + USE_EVERY
     # nothing to do and no enemy: a dialogue, the score screen - tap LMB now and then
     # (not while grabbing - the right button works there, LMB only punches the air; not with a gun - it'd fire)
+    # (not while waiting for someone on purpose - plan.stand: the swing would be on its way when he comes)
     if (
         (plan.goal is None or not wants_to_walk)
         and eyes.target is None
         and plan.grab is None
         and not eyes.gun
+        and not plan.stand
     ):
         idle_tap(hands, now)
     else:
