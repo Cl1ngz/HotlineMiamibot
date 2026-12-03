@@ -8,7 +8,7 @@ import os
 from .enemies import shelf_cards
 from .memory import table_records
 
-# 4 KB  page
+# 4 KB page
 PAGE = 0x1000
 
 
