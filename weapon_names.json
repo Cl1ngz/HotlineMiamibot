@@ -19,7 +19,7 @@
   "2": {
     "name": "Golf Club",
     "kind": "melee",
-    "hand": "0x16",
+    "hand": ["0x16", "0x506"],
     "rank": 3,
     "enemy": ["0x6f"]
   },
@@ -66,6 +66,8 @@
   },
   "18": {
     "name": "Machete",
-    "kind": "melee"
+    "kind": "melee",
+    "hand": "0x50D",
+    "rank": 3
   }
 }
