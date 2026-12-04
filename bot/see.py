@@ -22,6 +22,7 @@ from core.walls import (
     pane_lines,
     real_walls,
     set_in_walls,
+    shot_boxes,
     wall_pieces,
     window_boxes,
 )
@@ -374,6 +375,7 @@ def see(eyes, now):
             # cells you can't stand in (walls + sofas + glass + the doors we know never open here). Glass and
             # sofas aren't in the lines: you see and shoot through glass, over a sofa
             eyes.lines = box_lines(walls)
+            eyes.shot_boxes = shot_boxes(walls)
             eyes.area = area_of([xy for xy, box in walls])  # the box the ways stay in
             eyes.doors = door_boxes(shelf, eyes.box_cards)
             # glass only where it's set in a wall: the white lines on the metro street have a pane's shape but

@@ -128,6 +128,17 @@ def box_lines(walls):
     return lines
 
 
+def shot_boxes(walls):
+    """The boxes of the wall pieces box_lines() makes lines of - what stops a shot (it flies over a sofa)."""
+    return [
+        box
+        for xy, box in walls
+        if abs(box[0] - xy[0]) < 1
+        and abs(box[1] - xy[1]) < 1
+        and max(box[2] - box[0], box[3] - box[1]) >= SHORT
+    ]
+
+
 # x * cy - y * cx
 # which side of the line a-b c is on: + one side, - the other, 0 = on the line
 def side(a, b, c):

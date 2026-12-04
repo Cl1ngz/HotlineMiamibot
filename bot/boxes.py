@@ -21,6 +21,8 @@ class Eyes:
     # the stairs with GO!, the ready car
     enemies: set = field(default_factory=set)
     lines: list = field(default_factory=list)
+    # the wall boxes a shot hits (act.py GRAZE)
+    shot_boxes: list = field(default_factory=list)
     blocked: set = field(default_factory=set)
     # the cells walk() bumped into lately (decide() hides elsewhere)
     learned: set = field(default_factory=set)
@@ -150,6 +152,8 @@ class Hands:
     # the guy we shoot at and how many shots he got - a hit kills, so more = something's in the way
     shot_at: int | None = None
     shots: int = 0
+    # a shot along a wall held back: (at whom, since when, last time) - act.py GRAZE
+    graze: tuple | None = None
     idle_since: float | None = (
         None  # since when there's nothing to do (None = there is)
     )

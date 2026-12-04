@@ -36,6 +36,8 @@ READY = {
     0x13: 0.45,  # Baseball Bat
     0x6D: 0.20,  # knife
     0x16: 0.35,  # golf club
+    0x506: 0.35,  # golf club too (another mask draws it so, swings 0x503)
+    0x50D: 0.35,  # machete (swings 0x502 every ~0.3 s)
     0xF: 0.40,  # lead pipe
     0x16C: 0.35,  # the briefcase (one swing 0.27 s)
     0x39: 0.13,  # M16 (a click = one bullet)
@@ -72,6 +74,17 @@ GRAB_STUCK = 30
 GRAB_SAME = 4  # a weapon this close to plan.grab is the one pressed for
 # a shotgun kills sure only this close (the logs: 21 of 27 shots under 45 killed, about half further)
 SURE_SHOT = 45
+# a shot along a wall's face hits the wall (the logs, 389 shots of the M16, the shotgun and the Double Barrel:
+# closer than GRAZE to a wall box 23% killed him, clear of them 55% - a shotgun shell at a Double Barrel guy 47
+# away along a wall's face, he walked on to 19 and shot during the pump). Such a shot waits GRAZE_WAIT at most:
+# he steps off the wall's line (there 1.4 -> 5 clear in 0.1 s). Not closer than GRAZE_NEAR, not at one without
+# a gun running at you faster than GRAZE_RUSH. The last GRAZE_END of the way is his body
+GRAZE = 3
+GRAZE_END = 8
+GRAZE_STEP = 2
+GRAZE_WAIT = 0.25
+GRAZE_NEAR = 40
+GRAZE_RUSH = 60
 # the game executes on the PRESS of SPACE, not while held - so short taps, often (the enemy can be
 # finished ~0.4 s after he falls, a tap comes within EXEC_EVERY)
 EXEC_TAP = 0.05
@@ -163,6 +176,54 @@ def reach_of(eyes):
     return REACH + max(0.0, eyes.nearing) * SWING_LEAD
 
 
+def grazes(you, xy, boxes):
+    """Does the shot from you to xy pass closer than GRAZE to a wall box (not its last GRAZE_END: him)?"""
+    far = math.dist(you, xy)
+    end = far - GRAZE_END
+    if end <= 0:
+        return False
+    low_x, high_x = min(you[0], xy[0]) - GRAZE, max(you[0], xy[0]) + GRAZE
+    low_y, high_y = min(you[1], xy[1]) - GRAZE, max(you[1], xy[1]) + GRAZE
+    near = [
+        box
+        for box in boxes
+        if box[0] <= high_x and box[2] >= low_x and box[1] <= high_y and box[3] >= low_y
+    ]
+    if not near:
+        return False
+    step_x, step_y = (xy[0] - you[0]) / far, (xy[1] - you[1]) / far
+    along = 0.0
+    while along <= end:
+        x, y = you[0] + step_x * along, you[1] + step_y * along
+        for left, top, right, bottom in near:
+            dx = max(left - x, 0, x - right)
+            dy = max(top - y, 0, y - bottom)
+            if dx * dx + dy * dy < GRAZE * GRAZE:
+                return True
+        along += GRAZE_STEP
+    return False
+
+
+def held_for_graze(hands, eyes, xy, now):
+    """A gun's shot along a wall (see GRAZE): not now - True. GRAZE_WAIT at most, then it goes anyway."""
+    if (
+        not eyes.gun
+        or math.dist(xy, eyes.you) < GRAZE_NEAR
+        or (eyes.target not in eyes.shooters and eyes.closing > GRAZE_RUSH)
+        or not grazes(eyes.you, xy, eyes.shot_boxes)
+    ):
+        return False
+    if (
+        hands.graze is None
+        or hands.graze[0] != eyes.target
+        or now - hands.graze[2] > GRAZE_WAIT
+    ):
+        hands.graze = (eyes.target, now, now)
+    else:
+        hands.graze = (eyes.target, hands.graze[1], now)
+    return now - hands.graze[1] < GRAZE_WAIT
+
+
 def let_go(hands, now):
     """Let go of every button whose time is up."""
     if hands.release_at is not None and now >= hands.release_at:
@@ -211,6 +272,11 @@ def act(plan, eyes, hands, now):
                 not (eyes.door_shot if eyes.gun else eyes.behind_door)
                 or far < DOOR_SWING
             )
+            and (
+                not (eyes.door_shot if eyes.gun else eyes.behind_door)
+                or far < DOOR_SWING
+            )
+            and not held_for_graze(hands, eyes, xy, now)
         ):
             start_swing(hands, eyes, now)
     # by a weapon we want: where you stand since when - you don't move closer: a counter, a wall's edge

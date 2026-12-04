@@ -77,6 +77,13 @@ CORNER_NEAR = 12  # this close to the corner = you're there
 # (he hits you while you walk away). In cover stand this long: the ones without a gun come to you there
 FIGHT_NEAR = 50
 HOLD_COVER = 1.5
+# no loaded gun, one gunman sent you into cover BLOCK_HIDES times in BLOCK_FOR: he stands where your way goes -
+# round his corner and in at him, the others wait (the logs: 35 s of LOCKED -> HIDING -> HOLDING from a Gun 7
+# guy standing still 244 away, a bat in hand, the bat guy behind him). A hiding without a break of HIDE_AGAIN
+# is one
+BLOCK_HIDES = 3
+BLOCK_FOR = 20.0
+HIDE_AGAIN = 1.0
 # no loaded gun, gunmen about (one within SEES of you, seen or behind a wall): one without a gun walking away
 # faster than this, further than CLOSE_IN - let him go, stand where nobody sees you, he comes back on his round.
 # AMBUSH_WAIT at most, then after him anyway (the logs: 1.3 s after a golf guy walking away 159 -> 240, the way
@@ -131,6 +138,10 @@ GRAB_SAME = 8  # a weapon this close to the last one is the same one
 waiting_for = None
 waiting_since = math.inf
 hold_until = 0.0  # in cover until then (HOLD_COVER after the last HIDING)
+# the gunman behind a door we stepped out of the line of (OUT OF THE DOOR'S LINE)
+door_dodge = None
+# {gunman: [when each hiding from him ended]} (see BLOCK_HIDES)
+hid_from = {}
 # (floor, xy, when) of the arrows we tapped ARROW_TRIES times for nothing - left until you come to a floor again
 left_arrows = []
 # the one running at you behind a wall we stand for, and since when
@@ -210,7 +221,7 @@ def decide(eyes, hands, now):
     The first that fits wins: a weapon (empty hands) or the level goal (floor clear), the enemy you see,
     an enemy behind a wall, the red arrow, the car, the stairs, a shown spot."""
     global hold_until, meeting, meeting_since, last_goals, last_hand
-    global stepped_on, stepped_at, grab_try
+    global stepped_on, stepped_at, grab_try, door_dodge
     you = eyes.you
     for xy in last_goals:
         if math.dist(xy, you) < TAKEN_NEAR and not any(
@@ -444,6 +455,12 @@ def decide(eyes, hands, now):
             )
         if spot is not None and not (melee_close or gunman_close or went_in):
             hold_until = now + HOLD_COVER
+            for card in gunmen:
+                times = hid_from.setdefault(card, [])
+                if times and now - times[-1] < HIDE_AGAIN:
+                    times[-1] = now
+                else:
+                    times.append(now)
             return Plan(
                 goal=spot,
                 close_enough=0,
@@ -492,7 +509,35 @@ def decide(eyes, hands, now):
         and not (empty_gun and enemy_far < THROW_RANGE)
     ):
         return Plan(stand=True, text=f"HOLDING cover, {hold_until - now:.1f} s")
-
+    # the gunman who keeps sending you into cover (see BLOCK_HIDES): round his corner, then in at him
+    for card in list(hid_from):
+        hid_from[card] = [when for when in hid_from[card] if now - when < BLOCK_FOR]
+        if not hid_from[card] or card not in eyes.shooters:
+            del hid_from[card]
+    blocker = next(
+        (card for card, times in hid_from.items() if len(times) >= BLOCK_HIDES), None
+    )
+    if (
+        blocker is not None
+        and not armed
+        and not (target_xy is not None and enemy_far < FIGHT_NEAR)
+    ):
+        goal = eyes.shooters[blocker]
+        spot = corner(goal, eyes.fire, eyes.blocked)
+        if spot is not None and can_reach(eyes, spot, now):
+            there = math.dist(spot, you) <= CORNER_NEAR
+            if not waited(blocker, there, now):
+                return Plan(
+                    goal=spot,
+                    close_enough=CORNER_NEAR,
+                    stand=there,
+                    text=f"TO THE CORNER by a gunman in the way {math.dist(goal, you):3.0f} away",
+                )
+        return Plan(
+            goal=goal,
+            close_enough=0,
+            text=f"GOING IN at a gunman in the way {math.dist(goal, you):3.0f} away",
+        )
     if target_xy is not None:
         if (
             not armed
@@ -528,31 +573,47 @@ def decide(eyes, hands, now):
                 )
         if (
             loaded
-            and eyes.behind_door
+            and (eyes.behind_door or door_dodge == eyes.target)
             and not eyes.lying
             and eyes.target in eyes.shooters
+            and not target_sees
             and not waited(eyes.target, False, now)
         ):
             # a gunman behind a door: the door is no shield - one the bot takes for shut can stand ajar (the logs:
             # 5 men through it, 15 s later a Double Barrel guy shot through it from 70, the bot waiting 18 from
-            # it). Out of his line through the doorway first, then wait (below): he comes through, close
+            # it). One coming: out of his line through the doorway, then wait there - he comes through, close.
+            # One who stands by his door all level never comes: the usual (wait, then in - the logs: 10 s back
+            # and forth by a shotgun guy who never moved, out of his line, at him, out again)
             fake = [tuple(box) for box in game.fake_doors.get(eyes.scene, [])]
             rows = line_rows(eyes.sight_lines + pane_lines(fake))
             if sees(target_xy, you, rows):
-                avoid = (
-                    eyes.blocked
-                    | eyes.learned
-                    | {cell for cell, until in eyes.no_way.items() if until > now}
-                )
-                spot = cover(
-                    you, seen_cells(target_xy, rows, eyes.blocked) | eyes.fire, avoid
-                )
-                if spot is not None:
-                    return Plan(
-                        goal=spot,
-                        close_enough=0,
-                        text=f"OUT OF THE DOOR'S LINE - a gunman behind it {enemy_far:3.0f} away",
+                if eyes.coming.get(eyes.target, 0.0) > COMING_SPEED:
+                    avoid = (
+                        eyes.blocked
+                        | eyes.learned
+                        | {cell for cell, until in eyes.no_way.items() if until > now}
                     )
+                    spot = cover(
+                        you,
+                        seen_cells(target_xy, rows, eyes.blocked) | eyes.fire,
+                        avoid,
+                    )
+                    if spot is not None:
+                        door_dodge = eyes.target
+                        return Plan(
+                            goal=spot,
+                            close_enough=0,
+                            text=f"OUT OF THE DOOR'S LINE - a gunman behind it {enemy_far:3.0f} away",
+                        )
+            elif door_dodge == eyes.target:
+                # out of his line: stand - AMBUSH_WAIT at most, then in anyway (walking on took the bot back
+                # into his line)
+                waited(eyes.target, True, now)
+                return Plan(
+                    stand=True,
+                    text=f"WAITING out of the door's line, a gunman {enemy_far:3.0f} away, "
+                    f"{AMBUSH_WAIT - (now - waiting_since):.1f} s",
+                )
         if (
             loaded
             and eyes.behind_door
