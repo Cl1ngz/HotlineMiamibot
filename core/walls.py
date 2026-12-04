@@ -93,6 +93,41 @@ def wall_lines(walls):
     return lines
 
 
+# a thin wall box (a piece 8 x 32) -> one line along its middle, this much longer at both ends (the next piece's
+# line meets it - a look through the joint would slip between); thicker in both ways -> its 4 edges
+LINE_PAST = 1
+THICK = 12
+SHORT = 24  # a box shorter than this both ways is a thing in the room, not a wall
+
+
+def box_lines(walls):
+    """The lines you and the gunmen can't see through, from the wall pieces' OWN boxes (real_walls() pairs).
+    wall_lines() guessed each piece's way from its neighbours as 32 x 32 tiles - two pieces at one spot (a corner:
+    one lying, one standing) made lines that aren't there: a "wall" 32 long through an open room (the logs, level 3:
+    a Gun 7 guy 42 away and a shotgun guy 70 away "behind a wall" in the same room - they shot the bot).
+    """
+    lines = []
+    for xy, (left, top, right, bottom) in walls:
+        if abs(left - xy[0]) >= 1 or abs(top - xy[1]) >= 1:
+            continue  # a sofa, a bed (see wall_pieces) - you see over it
+        if max(right - left, bottom - top) < SHORT:
+            continue  # a small box (a table, a stool) - no wall
+        if right - left > THICK and bottom - top > THICK:
+            lines += [
+                ((left, top), (right, top)),
+                ((right, top), (right, bottom)),
+                ((right, bottom), (left, bottom)),
+                ((left, bottom), (left, top)),
+            ]
+        elif right - left >= bottom - top:  # lying (-)
+            y = (top + bottom) / 2
+            lines.append(((left - LINE_PAST, y), (right + LINE_PAST, y)))
+        else:  # standing (|)
+            x = (left + right) / 2
+            lines.append(((x, top - LINE_PAST), (x, bottom + LINE_PAST)))
+    return lines
+
+
 # x * cy - y * cx
 # which side of the line a-b c is on: + one side, - the other, 0 = on the line
 def side(a, b, c):

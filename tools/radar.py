@@ -28,6 +28,8 @@ import time
 import cairo
 import gi
 
+from core.walls import box_lines, can_see, real_walls
+
 gi.require_version("Gtk", "3.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
@@ -132,7 +134,7 @@ def look():
     now = time.monotonic()
     if now - floor["walls_at"] > WALLS_EVERY:
         floor["walls"] = real_walls(shelf, records, shelf.cards)
-        floor["lines"] = wall_lines(wall_pieces(floor["walls"]))
+        floor["lines"] = box_lines(floor["walls"])
         floor["walls_at"] = now
     if now - floor["scan_at"] > SCAN_EVERY:
         floor["enemy_cards"] = {

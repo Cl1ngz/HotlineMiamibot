@@ -3,7 +3,7 @@
 import math
 
 from core.danger import SEES, corner, cover, sees
-from core.path import cell_of, walk_steps
+from core.path import cell_of, middle, walk_steps
 from core.walls import can_see
 from core.weapons import choose_weapon, held_rank, low_ammo
 
@@ -177,6 +177,15 @@ def can_reach(eyes, xy, now):
     return eyes.no_way.get(cell_of(xy), 0) < now
 
 
+def arrow_reach(eyes, xy, now):
+    """can_reach for the arrow: it bobs, its cell changes - a no way next to it counts too (the logs: no way at
+    one cell, the next frame the arrow a cell over - arrow, stairs, arrow every 0.5 s for 35 s)."""
+    return not any(
+        until > now and math.dist(middle(cell), xy) < SAME_ARROW
+        for cell, until in eyes.no_way.items()
+    )
+
+
 def weapon_under(eyes, you):
     """Does a weapon lie within GRAB_STUCK? Then the right button takes it - it doesn't throw what you hold."""
     spots = [w[:2] for w in eyes.weapons] + eyes.empty_guns
@@ -286,6 +295,16 @@ def decide(eyes, hands, now):
             held = GUN_RANK
     else:
         held = 0 if eyes.hand in EMPTY_HANDS else held_rank(eyes.hand, game.names)
+        if (
+            held is None
+            and hands.grab_from is not None
+            and hands.grab_from[2] is not None
+            and eyes.hand != hands.grab_from[1]
+        ):
+            # a weapon weapon_names.json doesn't know by its hand pictures (another mask draws it otherwise - the
+            # logs: a golf club as 0x505, 0x501, 0x506: the bot didn't know it held one - no throw, it walked
+            # at an M16 guy): the one the last grab press was for
+            held = min(hands.grab_from[2], GUN_RANK - 1) or 1
     if held == 0:
         # empty hands: any weapon closer than the enemy - a gun even a bit further than the nearest one
         grab = choose_weapon(
@@ -706,7 +725,7 @@ def decide(eyes, hands, now):
     # no way there (walk() found none lately): the car, the stairs first - and the arrow anyway when there's
     # nothing else (below). Tapped for nothing since you came: left on this floor
     far_arrow = arrow if arrow is not None and not left else None
-    if left or (arrow is not None and not can_reach(eyes, arrow, now)):
+    if left or (arrow is not None and not arrow_reach(eyes, arrow, now)):
         arrow = None
     if (
         arrow is not None

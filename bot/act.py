@@ -69,6 +69,7 @@ EMPTY_REGRAB = 0.3
 # away behind a counter, 6 s of pushing, one press by hand took it). Too far, a weapon in hand flies away
 GRAB_STUCK_AFTER = 0.5
 GRAB_STUCK = 30
+GRAB_SAME = 4  # a weapon this close to plan.grab is the one pressed for
 # a shotgun kills sure only this close (the logs: 21 of 27 shots under 45 killed, about half further)
 SURE_SHOT = 45
 # the game executes on the PRESS of SPACE, not while held - so short taps, often (the enemy can be
@@ -235,7 +236,11 @@ def act(plan, eyes, hands, now):
         hands.next_grab = now + (
             EMPTY_REGRAB if eyes.hand in EMPTY_HANDS else GRAB_COOLDOWN
         )
-        hands.grab_from = (eyes.you, eyes.hand)
+        rank = next(
+            (w[2] for w in eyes.weapons if math.dist(w[:2], plan.grab) < GRAB_SAME),
+            None,
+        )
+        hands.grab_from = (eyes.you, eyes.hand, rank)
     # the swap came and you're off the old weapon (it lies where you pressed): a throw now throws, no need to
     # wait out GRAB_COOLDOWN (the logs: a golf club for the M16, the throw at a shotgun guy 69 away held up,
     # thrown at 52 - shot)

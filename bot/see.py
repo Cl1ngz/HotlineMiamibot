@@ -16,12 +16,12 @@ from core.walls import (
     WALL,
     box_cards,
     box_far,
+    box_lines,
     crosses_box,
     door_boxes,
     pane_lines,
     real_walls,
     set_in_walls,
-    wall_lines,
     wall_pieces,
     window_boxes,
 )
@@ -364,7 +364,7 @@ def see(eyes, now):
             # lines you can't see through, every door (real or fake - pushing tells, walk() does it),
             # cells you can't stand in (walls + sofas + glass + the doors we know never open here). Glass and
             # sofas aren't in the lines: you see and shoot through glass, over a sofa
-            eyes.lines = wall_lines(wall_pieces(walls))
+            eyes.lines = box_lines(walls)
             eyes.area = area_of([xy for xy, box in walls])  # the box the ways stay in
             eyes.doors = door_boxes(shelf, eyes.box_cards)
             # glass only where it's set in a wall: the white lines on the metro street have a pane's shape but
@@ -377,19 +377,16 @@ def see(eyes, now):
                 print(
                     f"\n{loose['count']} of {len(panes)} glass panes lie in the open - not glass"
                 )
-            # what the gunmen can't see through: walls AND glass (you shoot through glass, they don't) - and the
-            # shut doors, added below every frame
-            # (not the lines gunmen shot you through - see SEE_LEARN)
+            # what the gunmen can't see through: the walls - and the shut doors, added below every frame. Not the
+            # glass: they shoot through it like you (the logs, level 3: the only gunmen within 250 saw the bot
+            # through the "yellow walls" - glass by its 8 px - and shot it, the bot thought it was hidden).
+            # Not the lines gunmen shot you through either - see SEE_LEARN
             through = {
                 key
                 for key, deaths in game.seethrough.get(scene, {}).items()
                 if deaths >= SEE_LEARN
             }
-            sight_lines = [
-                line
-                for line in eyes.lines + pane_lines(windows)
-                if line_key(line) not in through
-            ]
+            sight_lines = [line for line in eyes.lines if line_key(line) not in through]
             if sorted(sight_lines) != sorted(eyes.sight_lines):
                 eyes.sight_lines = sight_lines
                 eyes.shut = None  # the lines again below, with these walls

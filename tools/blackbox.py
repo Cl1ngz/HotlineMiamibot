@@ -68,10 +68,10 @@ from core.shelf import Shelf
 from core.stairs import find_car, find_stairs
 from core.walls import (
     box_cards,
+    box_lines,
     can_see,
     door_boxes,
     real_walls,
-    wall_lines,
     wall_pieces,
     window_boxes,
 )
@@ -489,7 +489,7 @@ try:
                     if records
                     else []
                 )  # every wall ONCE: (xy, box) pairs
-                lines = wall_lines(wall_pieces(walls))
+                lines = box_lines(walls)
                 if "map" in what and records:
                     # the doors hmbot found never open on this floor (doors.json) - the same boxes the bot blocks
                     fake = load_doors().get(scene_id(walls), [])

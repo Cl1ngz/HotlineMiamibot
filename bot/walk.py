@@ -3,12 +3,12 @@
 import math
 
 from core.legs import hold, keys_toward, next_point
-from core.path import CELL, blocked_cells, cell_of, find_path
+from core.path import CELL, blocked_cells, cell_of, find_path, middle
 from core.scenes import save_doors, save_solid, save_trust
 from core.walls import by_door_end, can_see, door_at
 
 from . import game
-from .act import USE_REACH
+from .act import USE_LOOK, USE_REACH
 from .config import MOVED_A_BIT
 
 STAIRS_SIZE = (
@@ -155,7 +155,16 @@ def walk(plan, eyes, legs, now):
                         y + STAIRS_SIZE,
                     )
                     stairs_cells = set(blocked_cells([box]))
-                avoid = eyes.blocked | stairs_cells
+                # a thing to use: the cells learned solid round it (solid.json) don't count - pushing at it
+                # taught them, it stands in furniture (the logs: the arrow at (261, 150) walled in, no way to it)
+                round_use = set()
+                if plan.use:
+                    round_use = {
+                        tuple(cell)
+                        for cell in game.solid.get(eyes.scene, [])
+                        if math.dist(middle(tuple(cell)), goal) < USE_LOOK
+                    }
+                avoid = (eyes.blocked | stairs_cells) - round_use
                 fire = eyes.crossfire if eyes.gun and eyes.ammo != 0 else eyes.fire
                 legs.path = find_path(
                     you,
@@ -179,7 +188,8 @@ def walk(plan, eyes, legs, now):
                     soft = find_path(
                         you,
                         goal,
-                        eyes.hard_blocked | stairs_cells | set(legs.learned),
+                        (eyes.hard_blocked | stairs_cells | set(legs.learned))
+                        - round_use,
                         costly=fire,
                         extra=FIRE_COST,
                         area=eyes.area,
@@ -232,6 +242,13 @@ def walk(plan, eyes, legs, now):
                 keys = keys_toward(you, point) if point is not None else set()
             else:
                 keys = keys_toward(you, goal)
+    # by a thing to use (the arrow's): it stands in furniture, pushing at it is no bump - learned, the cells round
+    # it went into solid.json and the arrow had no way any more (the logs: 11 solid cells round the arrow at
+    # (261, 150), the bot went up the stairs without it, the floor above sent it back)
+    # near the arrow, whatever the plan: a bump there is for now only, never solid.json
+    by_use = (plan.use and goal is not None and math.dist(goal, you) < USE_LOOK) or (
+        eyes.arrow is not None and math.dist(eyes.arrow, you) < USE_LOOK
+    )
     # bumped into something? walking along the path, but you haven't moved for BUMP_AFTER. The path's last bit
     # (straight at the goal) too while the goal is more than a cell away: there it's the cell one step toward it
     # (the logs: a hiding spot behind a wall the map doesn't know - pushing D, never a bump, shot)
@@ -263,6 +280,7 @@ def walk(plan, eyes, legs, now):
         if (
             legs.bumps[spot] >= SOLID_SAVE
             and door is None
+            and not by_use
             and cell not in game.solid.get(eyes.scene, [])
         ):
             game.solid.setdefault(eyes.scene, []).append(cell)
