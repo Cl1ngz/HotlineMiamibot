@@ -387,6 +387,10 @@ last_bot = ""  # the bot's last status, without its numbers
 bot_sees = set()  # the enemies the bot thinks see you (its sight model), this sample
 bot_map_time = 0  # the bot's last floor written (bot/share.py share_map)
 exit_changed = -math.inf  # when the stairs or the car last went on / off
+walls_now = (
+    0  # wall pieces at the last look at the walls (0 = a loading screen, a menu)
+)
+empty_hidden = False  # while hidden: a look at the walls found none
 print(
     f"recording ({','.join(sorted(what))})... F9 in the game = save the last {args.keep:g} s, Ctrl+C = end"
 )
@@ -490,6 +494,9 @@ try:
                     else []
                 )  # every wall ONCE: (xy, box) pairs
                 lines = box_lines(walls)
+                walls_now = len(walls)
+                if hidden_since is not None and not walls:
+                    empty_hidden = True
                 if "map" in what and records:
                     # the doors hmbot found never open on this floor (doors.json) - the same boxes the bot blocks
                     fake = load_doors().get(scene_id(walls), [])
@@ -597,6 +604,7 @@ try:
             if (
                 dead_seen
                 and not dead_told
+                and walls_now
                 and (now - hidden_since > DEATH_AFTER or r_hidden)
             ):
                 events.append("YOU DIED" + (" (R pressed)" if r_hidden else ""))
@@ -625,7 +633,8 @@ try:
                             not dead_told
                             and not (dead_seen and r_hidden)
                             and gap >= DEATH_GAP
-                            and now - exit_changed > EXIT_RECENT
+                            and hidden_since - exit_changed > EXIT_RECENT
+                            and not empty_hidden
                         ):
                             # no stairs, no car lately: the floor from its start again - a death
                             events.append(
@@ -642,7 +651,7 @@ try:
                         if "death" in save_on:
                             pending = (now + AFTER["death"], "death")
                     hidden_since, gone_told, dead_told = None, False, False
-                    dead_seen = r_hidden = False
+                    dead_seen = r_hidden = empty_hidden = False
                 if new_hand != hand and hand is not None:
                     events.append(f"hand {hand:#x} -> {new_hand:#x}")
                 hand, last_you = new_hand, you

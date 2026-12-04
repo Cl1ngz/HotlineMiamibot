@@ -2,9 +2,9 @@
 # bot/decide.py - decide(): what we want this frame, a Plan. Looks only at Eyes (and Hands) - never at the game
 import math
 
-from core.danger import SEES, corner, cover, sees
+from core.danger import SEES, corner, cover, line_rows, seen_cells, sees
 from core.path import cell_of, middle, walk_steps
-from core.walls import can_see
+from core.walls import can_see, pane_lines
 from core.weapons import choose_weapon, held_rank, low_ammo
 
 from . import game
@@ -65,6 +65,9 @@ CLOSE_IN = 50
 # throw at a gunman only this close - further hide, unless there's nowhere to (the logs, 30 throws: closer than
 # 104 10 of 11 hit him, 118-150 only 7 of 19 - twice the pipe gone at 147-150, fists under three gunmen)
 THROW_AT = 110
+# one lies knocked down by you, no execution (someone else about): a weapon this close - take it, he gets up into
+# it (the logs: 8 s knocking him down with fists again and again, an M16 and a Double Barrel lying 7-23 away)
+WATCH_GRAB = 48
 # a gunman behind a wall: wait round the corner of his room this long for him to come, then go in anyway
 # (some never move). A sitter never comes - no waiting for him
 AMBUSH_WAIT = 3.0
@@ -348,7 +351,11 @@ def decide(eyes, hands, now):
             ):
                 grab = (x, y)
                 break
-    if eyes.lying and enemy_far < FINISH_NEAR:
+    if (
+        eyes.lying
+        and enemy_far < FINISH_NEAR
+        and (eyes.exec_ok or grab is None or math.dist(grab, you) > WATCH_GRAB)
+    ):
         # one lies knocked down right here: finish him first (fists do it too) - in ~2 s he gets up and takes the
         # gun lying by him (the logs: the bot went for a bat 44 away, he got up with a shotgun)
         grab = None
@@ -416,7 +423,12 @@ def decide(eyes, hands, now):
             target_sees
             and not eyes.lying
             and CLOSE_IN < enemy_far < THROW_RANGE
-            and (enemy_far < THROW_AT or spot is None or went_in)
+            # further than THROW_AT not at a sitter: a hit or a miss, he gets up (the logs: a bat thrown at one
+            # 146 away, up with an M16 101 away, the bot with bare fists - dead). Walk at him: he sits on
+            and (
+                enemy_far < THROW_AT
+                or ((spot is None or went_in) and eyes.target not in eyes.sitters)
+            )
             and not eyes.gun
             and held
             and not weapon_under(eyes, you)
@@ -514,6 +526,33 @@ def decide(eyes, hands, now):
                     close_enough=0,
                     text=f"BACKING from a door, an enemy {enemy_far:3.0f} away coming",
                 )
+        if (
+            loaded
+            and eyes.behind_door
+            and not eyes.lying
+            and eyes.target in eyes.shooters
+            and not waited(eyes.target, False, now)
+        ):
+            # a gunman behind a door: the door is no shield - one the bot takes for shut can stand ajar (the logs:
+            # 5 men through it, 15 s later a Double Barrel guy shot through it from 70, the bot waiting 18 from
+            # it). Out of his line through the doorway first, then wait (below): he comes through, close
+            fake = [tuple(box) for box in game.fake_doors.get(eyes.scene, [])]
+            rows = line_rows(eyes.sight_lines + pane_lines(fake))
+            if sees(target_xy, you, rows):
+                avoid = (
+                    eyes.blocked
+                    | eyes.learned
+                    | {cell for cell, until in eyes.no_way.items() if until > now}
+                )
+                spot = cover(
+                    you, seen_cells(target_xy, rows, eyes.blocked) | eyes.fire, avoid
+                )
+                if spot is not None:
+                    return Plan(
+                        goal=spot,
+                        close_enough=0,
+                        text=f"OUT OF THE DOOR'S LINE - a gunman behind it {enemy_far:3.0f} away",
+                    )
         if (
             loaded
             and eyes.behind_door

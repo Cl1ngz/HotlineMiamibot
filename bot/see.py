@@ -38,7 +38,7 @@ from core.weapons import (
 )
 
 from . import game
-from .act import GRAB_STUCK
+from .act import GRAB_STUCK, READY
 from .config import CAR_WAIT, FINISH_NEAR, GUN_RANK
 from .share import share_map
 
@@ -58,6 +58,10 @@ SITTING = 0xA6
 EXEC_SAFE = 200
 # a standing enemy this close: aim at the NEAREST one (of two running at you, the first one there gets hit first)
 NEAREST_FIRST = 120
+# a slow gun: one without a gun who gets to you before it's ready again comes first, the gunmen after - his
+# run * the gun's ready time (act.py READY) + MELEE_HIT (the logs: a shotgun shot at an M16 guy 119 away, a golf
+# guy 68 away at 175/s - on the bot 0.03 s before the pump, dead)
+MELEE_HIT = 30
 # a gun in hand: the gunmen you see come first - unless one without a gun is this close (he hits first)
 MELEE_FIRST = 60
 CLOSING_EVERY = 0.1  # measure his run over this long (every frame is too jumpy: the same game frame read twice)
@@ -90,6 +94,11 @@ DOOR_LEAF_FROM = 45
 # gun did nothing, the M16 guy came (the logs: 3 deaths) - wait for him to get up, then one click. The "sitting"
 # ones count too: one of them walked 181 -> 130 at a fists execution (a dog?) - dead on him
 EXEC_CLEAR = 130
+# the ammo read more than AMMO_DROP under the last number, the same gun, no shot: a wrong link (the logs:
+# 2 0 2 0 and 5 0 5 0 every few frames - a loaded shotgun thrown as "empty", another swapped for a bat with two
+# gunmen 10 away, dead). It goes down a shot at a time: such a read counts only after it held DROP_SURE
+AMMO_DROP = 1
+DROP_SURE = 1.0
 # a death: hidden at least DEATH_GAP, back at the floor's start. One gunman stood within SEES with a wall line
 # between him and you (no one else could hit you): he shot through it - it's no wall for his eyes (a counter, a
 # window frame the map calls a wall). At SEE_LEARN such deaths through the same line it stops hiding you from
@@ -496,6 +505,18 @@ def see(eyes, now):
         # the links to the ammo can't always be read (None) - keep the last number then. Not for another gun:
         # the last one's number isn't its (the logs: an empty shotgun swapped for an M16, the M16 "empty" too)
         ammo = read_ammo(shelf)
+        if (
+            ammo is not None
+            and eyes.ammo is not None
+            and ammo < eyes.ammo - AMMO_DROP
+            and gun_frame(eyes.hand, game.names) == old_gun
+        ):
+            if eyes.ammo_drop_at is None:
+                eyes.ammo_drop_at = now
+            if now - eyes.ammo_drop_at < DROP_SURE:
+                ammo = None  # as unread
+        else:
+            eyes.ammo_drop_at = None
         eyes.ammo_live = ammo is not None
         if ammo is not None or gun_frame(eyes.hand, game.names) != old_gun:
             eyes.ammo = ammo
@@ -588,8 +609,16 @@ def see(eyes, now):
         for card, xy in eyes.threats.items()
         if math.dist(xy, eyes.you) < NEAREST_FIRST
     }
+    gun_kind = gun_frame(eyes.hand, game.names) if eyes.gun else None
+    ready = 0.0
+    if gun_kind is not None:
+        ready = max(
+            (READY.get(pic, 0.0) for pic in pictures(game.names[gun_kind], "hand")),
+            default=0.0,
+        )
     melee_close = any(
-        math.dist(xy, eyes.you) < MELEE_FIRST
+        math.dist(xy, eyes.you)
+        < max(MELEE_FIRST, MELEE_HIT + eyes.coming.get(card, 0.0) * ready)
         for card, xy in near.items()
         if card not in eyes.gunmen
     )

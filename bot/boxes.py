@@ -91,6 +91,8 @@ class Eyes:
     door_shot: bool = False
     # the ammo number was read this frame (else it's the last one read, less the shots seen since)
     ammo_live: bool = False
+    # since when the ammo reads too low to be true (see.py AMMO_DROP)
+    ammo_drop_at: float | None = None
     # the target lies and nobody else stands close: sit on him (see.py EXEC_CLEAR)
     exec_ok: bool = False
     behind_door_at: float = -math.inf
