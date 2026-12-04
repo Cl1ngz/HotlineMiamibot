@@ -15,6 +15,9 @@ TRUST_FILE = "trust.json"
 # floor name -> [[cx, cy], ...]: cells the bot bumped into twice on that floor (walk.py) - furniture the map
 # doesn't know (the logs: a sofa by a door, "cover" behind it - pushing into it while a gunman shot)
 SOLID_FILE = "solid.json"
+# floor name -> {"x1,y1,x2,y2": deaths}: wall lines a gunman shot the bot through (see.py) - at SEE_LEARN deaths
+# they stop hiding you from the gunmen (a counter, a window frame the map calls a wall)
+SEE_FILE = "seethrough.json"
 
 
 def scene_id(walls):
@@ -74,3 +77,22 @@ def load_solid():
 def save_solid(cells):
     with open(SOLID_FILE, "w") as f:
         json.dump(cells, f, indent=4)
+
+
+def load_see():
+    """{floor name: {"x1,y1,x2,y2": deaths}} of the lines the bot was shot through - empty when none yet."""
+    if not os.path.exists(SEE_FILE):
+        return {}
+    with open(SEE_FILE) as f:
+        return json.load(f)
+
+
+def save_see(lines):
+    with open(SEE_FILE, "w") as f:
+        json.dump(lines, f, indent=4)
+
+
+def line_key(line):
+    """A wall line ((x1, y1), (x2, y2)) as the text key of seethrough.json."""
+    (x1, y1), (x2, y2) = line
+    return f"{round(x1)},{round(y1)},{round(x2)},{round(y2)}"

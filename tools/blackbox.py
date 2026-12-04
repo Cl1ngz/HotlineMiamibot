@@ -42,7 +42,7 @@ from collections import deque
 from datetime import datetime
 
 import core.hands as hands
-from bot.share import NOW_FILE
+from bot.share import MAP_FILE, NOW_FILE
 from core.enemies import (
     find_aim,
     find_me_card,
@@ -66,7 +66,15 @@ from core.path import blocked_cells
 from core.scenes import load_doors, scene_id
 from core.shelf import Shelf
 from core.stairs import find_car, find_stairs
-from core.walls import can_see, real_walls, wall_lines, wall_pieces
+from core.walls import (
+    box_cards,
+    can_see,
+    door_boxes,
+    real_walls,
+    wall_lines,
+    wall_pieces,
+    window_boxes,
+)
 from core.weapons import find_goals, find_weapons, held_gun, load_names, read_ammo
 
 SECTIONS = ("you", "inputs", "enemies", "items", "map", "near")
@@ -142,6 +150,11 @@ ME_LAYER, AIM_LAYER, WALL_LAYER = 0x2C, 0xAF, 0x9
 LOOK_NEAR = 8  # the look is this close to an enemy -> your character looks at him
 ITEM_NEAR = 60  # weapons appearing / disappearing this close to you are events (far ones are noise)
 BOT_OLD = 1.0  # hmbot's status file older than this = the bot doesn't run (like tools/radar.py)
+DEAD_NEAR = 100  # your dead card this close to where you were last = you died
+# hidden at least this long and back far away while no stairs / car lit lately = a restart after a death
+# (the "dead card" isn't always found: most deaths had no YOU DIED)
+DEATH_GAP = 0.5
+EXIT_RECENT = 3.0
 # a weapon showing up this close to where an enemy just dropped out (died / knocked down), this soon = his
 DROP_NEAR, DROP_TIME = 40, 1.5
 STUCK_FOR, STUCK_MOVE = (
@@ -302,13 +315,23 @@ def read_inputs():
 
 
 def read_bot():
-    """What hmbot says it's doing (it writes it for tools/radar.py), or None: the bot doesn't run."""
+    """What hmbot shares (tools/radar.py reads it too): {"text", "goal", "seen_by", ...}, or {} - not running."""
     try:
         with open(NOW_FILE) as f:
             bot = json.load(f)
     except (OSError, ValueError):
+        return {}
+    return bot if time.time() - bot.get("time", 0) < BOT_OLD else {}
+
+
+def read_bot_map(seen):
+    """hmbot's floor (bot/share.py share_map) when it wrote a new one since `seen` (its time), else None."""
+    try:
+        with open(MAP_FILE) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
         return None
-    return bot.get("text") if time.time() - bot.get("time", 0) < BOT_OLD else None
+    return data if data.get("time", 0) > seen else None
 
 
 def weapon_name(frame):
@@ -329,6 +352,8 @@ def describe(card, you, look, lines, table):
     rule = next((i for i, r in enumerate(rules) if matches(mem, card, *r)), None)
     who = "ENEMY" if is_enemy(mem, card, rules) else "body "
     see = "yes" if can_see(you, xy, lines) else "no "
+    # the bot's own sight model: does it think he sees you (with the doors and glass it knows)?
+    see += " bot=sees" if card in bot_sees else ""
     aimed = "  <- LOOK" if look is not None and math.dist(look, xy) < LOOK_NEAR else ""
     layer, state = read_kind(mem, card, 0, 0x14), read_kind(mem, card, 0, 0x10)
     done = read_u32(mem, card + 0xB4)
@@ -359,6 +384,9 @@ pending = None  # (when, why) - a save waiting for its aftermath
 next_scan = next_map = next_beat = next_dead = 0
 last_sample = None  # --changes
 last_bot = ""  # the bot's last status, without its numbers
+bot_sees = set()  # the enemies the bot thinks see you (its sight model), this sample
+bot_map_time = 0  # the bot's last floor written (bot/share.py share_map)
+exit_changed = -math.inf  # when the stairs or the car last went on / off
 print(
     f"recording ({','.join(sorted(what))})... F9 in the game = save the last {args.keep:g} s, Ctrl+C = end"
 )
@@ -394,6 +422,8 @@ try:
                         find_stairs(mem, records),
                         find_car(mem, records, shelf),
                     )
+                    if stairs != items["stairs"] or car != items["car"]:
+                        exit_changed = now
                     if stairs != items["stairs"]:
                         events.append(
                             f"GO! on the stairs at {spot(stairs)}"
@@ -470,6 +500,29 @@ try:
                             f"{len(blocked_cells(boxes))} blocked cells"
                         )
                         items["map"] = len(boxes)
+                        # every box as the game has it (left, top, right, bottom) - the walls, the doors, the
+                        # glass - so a death by a wall can be checked against what's really there
+                        found = box_cards(mem, shelf_cards(mem, records, 1024))
+                        events.append(
+                            "mapdump "
+                            + json.dumps(
+                                {
+                                    "scene": scene_id(walls),
+                                    "walls": [
+                                        [round(v) for v in box] for xy, box in walls
+                                    ],
+                                    "doors": [
+                                        [round(v) for v in box]
+                                        for box in door_boxes(mem, found)
+                                    ],
+                                    "panes": [
+                                        [round(v) for v in box]
+                                        for box in window_boxes(mem, found)
+                                    ],
+                                },
+                                separators=(",", ":"),
+                            )
+                        )
                 next_map = now + MAP_EVERY
             # table cards that aren't candidates yet: new ones AND ones that just started matching a rule
             # (a sitting enemy stands up) - check them NOW, like hmbot does, instead of at the next scan
@@ -483,7 +536,19 @@ try:
 
         # what the bot does: an event when it changes ("HUNTING 118 away" -> "HUNTING 116 away" doesn't -
         # the numbers don't count)
-        bot_text = read_bot()
+        bot = read_bot()
+        bot_text = bot.get("text")
+        bot_sees = set(bot.get("seen_by") or [])
+        # the bot's floor, when it read a new one: what it thinks the walls, doors and glass are
+        bot_map = read_bot_map(bot_map_time)
+        if bot_map is not None:
+            bot_map_time = bot_map["time"]
+            events.append(
+                f"bot map: floor {bot_map['scene']}, {len(bot_map['walls'])} boxes, {len(bot_map['doors'])} doors, "
+                f"{len(bot_map['windows'])} glass, {len(bot_map['fake'])} fake doors, "
+                f"{len(bot_map['solid'])} solid cells, {len(bot_map['through'])} see-through lines"
+            )
+            events.append("botmap " + json.dumps(bot_map, separators=(",", ":")))
         bot_kind = re.sub(r"[-\d.]+", "#", bot_text) if bot_text else None
         if bot_kind != last_bot:
             events.append(f"bot: {bot_text}" if bot_text else "bot: not running")
@@ -522,7 +587,8 @@ try:
                             read_kind(mem, card, 0, 0x14) == ME_LAYER
                             and read_u32(mem, card + 0xB4) == 1
                         ):
-                            if math.dist(xy_of(card), last_you) < 40:
+                            # (a shotgun throws the body - 40 missed most deaths)
+                            if math.dist(xy_of(card), last_you) < DEAD_NEAR:
                                 dead_seen = True
                                 break
                     except OSError:
@@ -555,6 +621,16 @@ try:
                         events.append(
                             f"you're back after {gap:.1f} s, {math.dist(you, last_you):.0f} away - new floor?"
                         )
+                        if (
+                            not dead_told
+                            and not (dead_seen and r_hidden)
+                            and gap >= DEATH_GAP
+                            and now - exit_changed > EXIT_RECENT
+                        ):
+                            # no stairs, no car lately: the floor from its start again - a death
+                            events.append(
+                                f"DEATH? back at the start after {gap:.1f} s, no stairs or car lit"
+                            )
                         if "floor" in save_on and not dead_told:
                             pending = (now, "floor")
                     else:
@@ -642,9 +718,11 @@ try:
                 next_beat = now + 1
         if pending is not None and now >= pending[0]:
             state = [
-                f"you {spot(last_you)}  hand {hand:#x}"
-                if hand is not None
-                else "you: -",
+                (
+                    f"you {spot(last_you)}  hand {hand:#x}"
+                    if hand is not None
+                    else "you: -"
+                ),
                 f"stairs {spot(items['stairs'])}   car {spot(items['car'])}   goals {len(items['goals'])}",
                 f"enemies alive {len(alive)}   map {items['map']} boxes",
             ]

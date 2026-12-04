@@ -2,6 +2,7 @@
 # bot/act.py - the buttons: aim, swing, SPACE, the right button, clicking dialogues away
 import math
 
+from core.danger import SEES
 from core.hands import (
     KEY_SPACE,
     key_down,
@@ -149,6 +150,10 @@ def reach_of(eyes):
         if eyes.ammo == 0:
             return 0
         reach = gun_range(eyes.hand, game.names, GUN_RANGE)
+        if eyes.target in eyes.gunmen:
+            # a gunman who sees you: shoot back as far as he shoots you (the logs: a shotgun walked at a Gun 7 guy
+            # 249 -> 213 away to get him within reach, an M16 into a hall of five - shot both times)
+            reach = max(reach, SEES)
         if reach < GUN_RANGE and eyes.target not in eyes.shooters:
             # a shotgun at one without a gun: only up close - he can't hurt you from afar, a miss costs a
             # shell and the pump (the logs: 4 misses at a walking bat guy 76-85 away, he came during the pump)
@@ -186,6 +191,7 @@ def act(plan, eyes, hands, now):
             # on the floor: stand on him and tap SPACE (down now, up after EXEC_TAP, again after EXEC_EVERY)
             if (
                 far < EXECUTE_REACH
+                and eyes.exec_ok
                 and hands.space_up_at is None
                 and now >= hands.next_swing
             ):
@@ -229,12 +235,21 @@ def act(plan, eyes, hands, now):
         hands.next_grab = now + (
             EMPTY_REGRAB if eyes.hand in EMPTY_HANDS else GRAB_COOLDOWN
         )
+        hands.grab_from = (eyes.you, eyes.hand)
+    # the swap came and you're off the old weapon (it lies where you pressed): a throw now throws, no need to
+    # wait out GRAB_COOLDOWN (the logs: a golf club for the M16, the throw at a shotgun guy 69 away held up,
+    # thrown at 52 - shot)
+    swapped = (
+        hands.grab_from is not None
+        and eyes.hand != hands.grab_from[1]
+        and math.dist(eyes.you, hands.grab_from[0]) > GRAB_STUCK
+    )
     if (
         plan.throw
         and eyes.target is not None
         and math.dist(eyes.spots[eyes.target], eyes.you) < THROW_RANGE
         and hands.right_up_at is None
-        and now >= hands.next_grab
+        and (now >= hands.next_grab or swapped)
         and now >= hands.ready_at
     ):
         # the crosshair is on him already (look_at above) - the gun flies there. Not while the last shot still
@@ -242,6 +257,7 @@ def act(plan, eyes, hands, now):
         press_right(game.mem, game.mem_rw)
         hands.right_up_at = now + HOLD
         hands.next_grab = now + GRAB_COOLDOWN
+        hands.grab_from = None
     if plan.use:
         if math.dist(plan.goal, eyes.you) <= USE_LOOK:
             # the crosshair on it - a throw flies there

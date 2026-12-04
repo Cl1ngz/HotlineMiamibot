@@ -9,7 +9,7 @@ from core.arrow import ArrowWatch
 from core.enemies import find_aim, find_me_card, load_rules
 from core.hands import find_button, find_look
 from core.memory import attach, open_rw
-from core.scenes import load_doors, load_scenes, load_solid, load_trust
+from core.scenes import load_doors, load_scenes, load_see, load_solid, load_trust
 from core.weapons import load_names
 
 # at the start wait this long for the crosshair (find_look picks the look chain by it)
@@ -28,13 +28,25 @@ fake_doors = None
 trust_full = None
 # floor name -> cells bumped into twice there, any run - solid (walk() learns them)
 solid = None
+# floor name -> {wall line: deaths}: lines a gunman shot the bot through (see.py learns them)
+seethrough = None
 # the red arrow: a little search every frame (core/arrow.py)
 watch = None
 
 
 def load():
     """Attach to the game and read the files - once, at the start."""
-    global mem, mem_rw, rules, names, scenes, fake_doors, trust_full, solid, watch
+    global \
+        mem, \
+        mem_rw, \
+        rules, \
+        names, \
+        scenes, \
+        fake_doors, \
+        trust_full, \
+        solid, \
+        seethrough, \
+        watch
     mem, regions, _static_regions = attach()
     mem_rw = open_rw()
     rules = load_rules()
@@ -43,6 +55,7 @@ def load():
     fake_doors = load_doors()
     trust_full = load_trust()
     solid = load_solid()
+    seethrough = load_see()
     watch = ArrowWatch(mem, regions)
     if not rules:
         raise SystemExit(

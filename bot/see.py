@@ -5,11 +5,11 @@ import time
 from collections import Counter
 
 from core import lockon
-from core.danger import line_rows, seen_cells, sees
+from core.danger import SEES, cuts, line_rows, seen_cells, sees
 from core.enemies import find_me_card, is_enemy, shelf_cards
 from core.memory import X_OFF, Y_OFF, read_double, read_kind, table_cards, where
 from core.path import area_of, blocked_cells, cell_of
-from core.scenes import save_doors, scene_id
+from core.scenes import line_key, save_doors, save_see, scene_id
 from core.shelf import Shelf
 from core.stairs import find_car, find_stairs
 from core.walls import (
@@ -33,15 +33,22 @@ from core.weapons import (
     gun_range,
     held_gun,
     low_ammo,
+    pictures,
     read_ammo,
 )
 
 from . import game
 from .act import GRAB_STUCK
 from .config import CAR_WAIT, FINISH_NEAR, GUN_RANK
+from .share import share_map
 
 SCAN_EVERY = 0.25  # the slow part: enemies, weapons, stairs, the car
 WALLS_EVERY = 2.0  # walls, sofas and fake doors never move
+# ...but for this long after you came, the slow search again every WALLS_AGAIN: the last floor's cards stay in
+# memory a while, the search right after the jump found them (the logs: the chapter again after a death, its
+# street walked with the floor above's walls - left and down along the edge, back at the start, twice)
+WALLS_FRESH = 5.0
+WALLS_AGAIN = 0.5
 # card +0x10 of a knocked out enemy (0x12b = the one by the dumpster, with the red arrow over him)
 KNOCKED = (0x16, 0x12B)
 # card +0x14 of an enemy sitting (rule 2): his weapon shows only when he gets up - and then he shoots within ~0.4 s
@@ -66,16 +73,31 @@ SAME_SPOT = 10  # a gun this close to where our empty one lies is that one
 DOOR_TOUCH = 8
 DOOR_OPEN_FOR = 2.0
 STEP = 0.5  # you moved more than this since the last frame (an enemy: since the last look, every 0.1 s)
-# a gun's shot at someone by a door hits the door (the logs: 8 shotgun shells into doors, the plan "THROUGH THE
-# DOOR" a moment before or after): its box this much bigger (just past its end the shot hits the frame), and
-# DOOR_HOLD after he was behind it (it swings shut behind him). A spread gun, one without a gun DOOR_LEAF from a
+# a spread gun's shot at someone by a door hits the door (the logs: 8 shotgun shells into doors, the plan
+# "THROUGH THE DOOR" a moment before or after): its box this much bigger (just past its end the shot hits the
+# frame), and DOOR_HOLD after he was behind it (it swings shut behind him). One without a gun DOOR_LEAF from a
 # door, you further: the open door's leaf sticks out of the doorway that far (its box stays where it's shut, the
 # leaf isn't known) - not closer than DOOR_LEAF_FROM (act.py's SURE_SHOT: there the shell gets him anyway).
-# A gunman: only a SHUT door stops the shot - through an open one he sees and shoots you too
+# Not an M16: its next bullet comes at once (the logs: holding fire at a knife guy coming through a door
+# 70 -> 31 away - dead twice). A gunman: only a SHUT door stops the shot - through an open one he shoots you too
 DOOR_EDGE = 6
 DOOR_HOLD = 0.3
 DOOR_LEAF = 32
 DOOR_LEAF_FROM = 45
+# an execution holds you ~1 s (fists ~2 s) and a gun falls out of your hand: not while anyone else stands within
+# EXEC_CLEAR, seen or behind a wall (the logs: fists on a lying one, a pipe guy 100 away behind a wall - dead on
+# him). With a loaded gun not while anyone stands within SEES: you'd be up with fists, the press for the dropped
+# gun did nothing, the M16 guy came (the logs: 3 deaths) - wait for him to get up, then one click. The "sitting"
+# ones count too: one of them walked 181 -> 130 at a fists execution (a dog?) - dead on him
+EXEC_CLEAR = 130
+# a death: hidden at least DEATH_GAP, back at the floor's start. One gunman stood within SEES with a wall line
+# between him and you (no one else could hit you): he shot through it - it's no wall for his eyes (a counter, a
+# window frame the map calls a wall). At SEE_LEARN such deaths through the same line it stops hiding you from
+# the gunmen, for good (seethrough.json). The logs: twice dead at (306, 200) on the same floor, the Double Barrel
+# guy 116 away straight north behind a "wall". Not when someone without a gun stood within MELEE_NEAR (he hit)
+DEATH_GAP = 0.5
+SEE_LEARN = 2
+MELEE_NEAR = 48
 # the target this close to a door's box is in its doorway; walking at you faster than COMING (px/s) he comes
 IN_DOORWAY = 16
 COMING = 30
@@ -163,36 +185,89 @@ def sort_weapons(eyes, floor, now):
             eyes.weapons.append((x, y, GUN_RANK - 1 if low else GUN_RANK))
 
 
+def fired(old_hand, hand):
+    """Did the gun just shoot - its hand went to a "fire" picture (weapon_names.json)?"""
+    frame = gun_frame(hand, game.names)
+    if frame is None:
+        return False
+    fire = pictures(game.names[frame], "fire")
+    return hand in fire and old_hand not in fire
+
+
 def door_shot(eyes, now):
     """Would a shot at the target hit a door? (see DOOR_EDGE)"""
     xy = eyes.spots[eyes.target]
     gunman = eyes.target in eyes.shooters
+    spread = gun_range(eyes.hand, game.names, math.inf) < math.inf
+    if not spread and not gunman:
+        # an M16 at one without a gun: the door itself (an open one swings back: 9 bullets into it at a golf guy
+        # coming through, the logs). decide() waits for him away from the door - he comes out into the shot
+        return eyes.behind_door
     fake = game.fake_doors.get(eyes.scene, [])
+    # at a gunman: only a SHUT door stops the shot - through an open one he shoots you too
     doors = [
         box
-        for box in (eyes.shut if gunman else eyes.doors) or []
+        for box in (eyes.doors if not gunman else eyes.shut) or []
         if list(box) not in fake
     ]
     for box in doors:
         # (you right by it: its own box - grown, every line from you would cross it)
-        grow = DOOR_EDGE if box_far(eyes.you, box) > DOOR_EDGE else 0
+        grow = DOOR_EDGE if spread and box_far(eyes.you, box) > DOOR_EDGE else 0
         left, top, right, bottom = box
         if crosses_box(
             eyes.you, xy, (left - grow, top - grow, right + grow, bottom + grow)
         ):
             return True
-    if gunman:
+    if gunman or not spread:
         return False
     if eyes.behind_door_of == eyes.target and now - eyes.behind_door_at < DOOR_HOLD:
         return True
-    spread = gun_range(eyes.hand, game.names, math.inf) < math.inf
-    return (
-        spread
-        and math.dist(xy, eyes.you) >= DOOR_LEAF_FROM
-        and any(
-            box_far(xy, box) < DOOR_LEAF and box_far(eyes.you, box) > DOOR_LEAF
-            for box in doors
-        )
+    return math.dist(xy, eyes.you) >= DOOR_LEAF_FROM and any(
+        box_far(xy, box) < DOOR_LEAF and box_far(eyes.you, box) > DOOR_LEAF
+        for box in doors
+    )
+
+
+def learn_killer(eyes):
+    """You died (see DEATH_GAP): if one gunman could only have shot you through wall lines, count them."""
+    if eyes.before is None:
+        return
+    you, scene, shooters, others, exits = eyes.before
+    eyes.before = None
+    if exits or scene != eyes.scene or not eyes.sight_lines:
+        return  # stairs or the car lit: maybe you left the floor (not a death)
+    if any(math.dist(xy, you) < MELEE_NEAR for xy in others):
+        return  # someone could have hit you
+    near = [xy for xy in shooters.values() if math.dist(xy, you) < SEES]
+    if any(sees(xy, you, eyes.line_rows) for xy in near):
+        return  # a gunman who saw you, by the map too: nothing new
+    if len(near) != 1:
+        return  # nobody, or who of them?
+    rows = line_rows(eyes.sight_lines)
+    hit = [
+        eyes.sight_lines[i] for i in cuts(near[0], you[0], you[1], rows).nonzero()[0]
+    ]
+    shut = eyes.shut or []
+    if not 1 <= len(hit) <= 2 or any(crosses_box(near[0], you, box) for box in shut):
+        return  # deep behind walls, or a shut door between (doors: see.py update_doors)
+    lines = game.seethrough.setdefault(scene, {})
+    for line in hit:
+        lines[line_key(line)] = lines.get(line_key(line), 0) + 1
+    save_see(game.seethrough)
+    print(
+        f"\nSHOT THROUGH {[line_key(line) for line in hit]} by the gunman at {near[0]} "
+        f"- {max(lines[line_key(line)] for line in hit)} of {SEE_LEARN} deaths, floor {scene}"
+    )
+
+
+def exec_ok(eyes, shelf):
+    """May we sit on the lying target now? Nobody else stands close (see EXEC_CLEAR)."""
+    clear = SEES if eyes.gun and eyes.ammo != 0 else EXEC_CLEAR
+    return not any(
+        card != eyes.target
+        and math.dist(xy, eyes.you) < clear
+        and read_kind(shelf, card, 0, 0x10) not in KNOCKED
+        for card, xy in eyes.hidden.items()
     )
 
 
@@ -269,7 +344,8 @@ def see(eyes, now):
             # which cards are walls and doors: the slow search (~15 ms) over the shelf WIDE around the table,
             # once a floor - at the end of a level the table moves away and the usual window held only half
             # the walls (63 of 115 by the metro car). Every WALLS_EVERY only those cards are read (~0.2 ms)
-            if not eyes.box_cards:
+            fresh = now - eyes.arrived_at < WALLS_FRESH
+            if not eyes.box_cards or fresh:
                 search = time.perf_counter()
                 eyes.box_cards = box_cards(shelf, shelf_cards(shelf, records, WIDE))
                 took["wall search"] = time.perf_counter() - search
@@ -303,7 +379,17 @@ def see(eyes, now):
                 )
             # what the gunmen can't see through: walls AND glass (you shoot through glass, they don't) - and the
             # shut doors, added below every frame
-            sight_lines = eyes.lines + pane_lines(windows)
+            # (not the lines gunmen shot you through - see SEE_LEARN)
+            through = {
+                key
+                for key, deaths in game.seethrough.get(scene, {}).items()
+                if deaths >= SEE_LEARN
+            }
+            sight_lines = [
+                line
+                for line in eyes.lines + pane_lines(windows)
+                if line_key(line) not in through
+            ]
             if sorted(sight_lines) != sorted(eyes.sight_lines):
                 eyes.sight_lines = sight_lines
                 eyes.shut = None  # the lines again below, with these walls
@@ -328,8 +414,14 @@ def see(eyes, now):
             )
             if blocked != eyes.blocked:
                 eyes.sight = {}  # other walls or glass: what the gunmen see, again
+                # (and the floor for tools/blackbox.py)
+                share_map(
+                    eyes, walls, windows, game.fake_doors.get(scene, []), solid, through
+                )
             eyes.blocked = blocked
-            eyes.next_walls = now + WALLS_EVERY
+            eyes.next_walls = now + (
+                WALLS_AGAIN if now - eyes.arrived_at < WALLS_FRESH else WALLS_EVERY
+            )
             took["walls"] = time.perf_counter() - clock - sum(took.values())
         eyes.next_scan = now + SCAN_EVERY
     # the stairs, the car, the weapons, the goals: every SCAN_EVERY too, but half of it after the enemies (~6 ms
@@ -380,6 +472,8 @@ def see(eyes, now):
         raise OSError("no player found")
     you = (read_double(shelf, me + X_OFF), read_double(shelf, me + Y_OFF))
     if math.dist(you, eyes.you) > JUMP:
+        if now - eyes.you_seen_at > DEATH_GAP:
+            learn_killer(eyes)
         eyes.arrived_at = now
         # the floor from its start again (after a death): our guns lie elsewhere, the doors are shut
         eyes.low_guns = []
@@ -394,7 +488,7 @@ def see(eyes, now):
     eyes.you_moved = math.dist(you, eyes.you) > STEP
     eyes.you = you
     eyes.you_seen_at = now
-    old_gun, old_ammo = gun_frame(eyes.hand, game.names), eyes.ammo
+    old_gun, old_ammo, old_hand = gun_frame(eyes.hand, game.names), eyes.ammo, eyes.hand
     old_low = eyes.gun and low_ammo(eyes.hand, eyes.ammo, game.names)
     eyes.hand = read_kind(shelf, me, 0, 0xA0)
     # the ammo stays from the last gun after you throw it - it means something only with a gun in hand
@@ -405,8 +499,13 @@ def see(eyes, now):
         # the links to the ammo can't always be read (None) - keep the last number then. Not for another gun:
         # the last one's number isn't its (the logs: an empty shotgun swapped for an M16, the M16 "empty" too)
         ammo = read_ammo(shelf)
+        eyes.ammo_live = ammo is not None
         if ammo is not None or gun_frame(eyes.hand, game.names) != old_gun:
             eyes.ammo = ammo
+        elif eyes.ammo and fired(old_hand, eyes.hand):
+            # ...but a shot went meanwhile: one less (the logs: "2" kept, the last shots unread - 0.7 s of dry
+            # clicks at an M16 guy and a shotgun guy 40 away; "1" kept after the last one - at a golf guy, dead)
+            eyes.ammo -= 1
     # an (almost) empty gun just left your hand - thrown, swapped for another weapon (one of its own kind too:
     # then the ammo jumps up), dropped by an execution: it'll lie somewhere. Empty: never take it again; almost:
     # only with empty hands (the logs: an execution dropped a shotgun with 2 shells, the bot took it again with
@@ -523,6 +622,7 @@ def see(eyes, now):
     eyes.lying = (
         eyes.target is not None and read_kind(shelf, eyes.target, 0, 0x10) in KNOCKED
     )
+    eyes.exec_ok = eyes.lying and exec_ok(eyes, shelf)
     # a real door between you and the target (the fake ones are walls already)
     eyes.behind_door = eyes.target is not None and any(
         crosses_box(eyes.you, eyes.spots[eyes.target], box)
@@ -532,6 +632,19 @@ def see(eyes, now):
     if eyes.behind_door:
         eyes.behind_door_at, eyes.behind_door_of = now, eyes.target
     eyes.door_shot = eyes.target is not None and door_shot(eyes, now)
+    # how it was this frame - if you're gone next and come back at the floor's start, learn_killer() looks at it
+    eyes.before = (
+        eyes.you,
+        eyes.scene,
+        {card: xy for card, xy in eyes.hidden.items() if card in eyes.shooters},
+        [
+            xy
+            for card, xy in eyes.hidden.items()
+            if card not in eyes.shooters
+            and read_kind(shelf, card, 0, 0x10) not in KNOCKED
+        ],
+        eyes.stairs is not None or eyes.car is not None,
+    )
     # how fast the target runs at you: his step along the line from him to you, per second (not your steps).
     # Where he was: in sight then, or behind a wall - one just come round a corner runs at you already (the logs:
     # a golf guy round the corner, 0 for his first look, the knife swung a frame late, dead)

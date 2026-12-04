@@ -22,6 +22,10 @@ class Eyes:
     enemies: set = field(default_factory=set)
     lines: list = field(default_factory=list)
     blocked: set = field(default_factory=set)
+    # the cells walk() bumped into lately (decide() hides elsewhere)
+    learned: set = field(default_factory=set)
+    # the last frame you were seen: (you, floor, {gunman: xy}, [the others' xy], stairs or car lit) - see.py
+    before: tuple | None = None
     # the same without the furniture - walk() tries it when there's no other way
     hard_blocked: set = field(default_factory=set)
     weapons: list = field(default_factory=list)
@@ -85,6 +89,10 @@ class Eyes:
     behind_door: bool = False
     # a gun's shot at the target would hit a door (see.py DOOR_EDGE...), and when / at whom one was last behind one
     door_shot: bool = False
+    # the ammo number was read this frame (else it's the last one read, less the shots seen since)
+    ammo_live: bool = False
+    # the target lies and nobody else stands close: sit on him (see.py EXEC_CLEAR)
+    exec_ok: bool = False
     behind_door_at: float = -math.inf
     behind_door_of: int | None = None
     door_in_way: bool = (
@@ -127,6 +135,8 @@ class Hands:
     # not before this: the next left click / SPACE, the next right click
     next_swing: float = 0
     next_grab: float = 0
+    # where you stood and what you held at the last grab press (the old weapon lies there after a swap)
+    grab_from: tuple | None = None
     mounted_until: float = 0  # until when we think you sit on an enemy
     # a swing: your hand when we pressed (None = not waiting), when the weapon is ready again, and the hand
     # at rest - when the hand shows it again the swing is over and we may press again

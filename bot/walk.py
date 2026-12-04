@@ -8,6 +8,7 @@ from core.scenes import save_doors, save_solid, save_trust
 from core.walls import by_door_end, can_see, door_at
 
 from . import game
+from .act import USE_REACH
 from .config import MOVED_A_BIT
 
 STAIRS_SIZE = (
@@ -212,8 +213,12 @@ def walk(plan, eyes, legs, now):
                             print(
                                 "\nthe bumps cut the goal off - forgot them, taking the way through"
                             )
-                # no way to the goal (the way ends at the cell closest to it): tell decide() to leave it a while
-                legs.reaches = cell_of(legs.path[-1]) == cell_of(goal)
+                # no way to the goal (the way ends at the cell closest to it): tell decide() to leave it a while.
+                # A thing to use (the arrow's) is used from USE_REACH - its own cell may be furniture (the logs:
+                # the arrow at (261, 150), 20 s back and forth between it and the stairs, used from 22 away)
+                legs.reaches = cell_of(legs.path[-1]) == cell_of(goal) or (
+                    plan.use and math.dist(legs.path[-1], goal) <= USE_REACH
+                )
                 if not legs.reaches:
                     eyes.no_way[cell_of(goal)] = now + NO_WAY_FOR
                 legs.next_plan = now + REPLAN
@@ -227,7 +232,15 @@ def walk(plan, eyes, legs, now):
                 keys = keys_toward(you, point) if point is not None else set()
             else:
                 keys = keys_toward(you, goal)
-    # bumped into something? walking along the path, but you haven't moved for BUMP_AFTER
+    # bumped into something? walking along the path, but you haven't moved for BUMP_AFTER. The path's last bit
+    # (straight at the goal) too while the goal is more than a cell away: there it's the cell one step toward it
+    # (the logs: a hiding spot behind a wall the map doesn't know - pushing D, never a bump, shot)
+    if point is not None and point == goal and math.dist(goal, you) > CELL:
+        far = math.dist(goal, you)
+        point = (
+            you[0] + (goal[0] - you[0]) / far * CELL,
+            you[1] + (goal[1] - you[1]) / far * CELL,
+        )
     if point is None or point == goal or math.dist(you, legs.pushed_from) > MOVED_A_BIT:
         legs.pushed_from, legs.pushed_since = (
             you,
@@ -300,3 +313,4 @@ def walk(plan, eyes, legs, now):
         legs.grab_at, legs.grab_since = None, now
         print(f"\nCAN'T GET the weapon at {plan.grab} - leaving it")
     legs.held = hold(game.mem, game.mem_rw, keys, legs.held)
+    eyes.learned = {cell for cell, until in legs.learned.items() if until > now}
