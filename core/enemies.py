@@ -194,6 +194,20 @@ def matches(mem, record, where, offset, value):
         return False
 
 
+# a card the game freed (an enemy of an earlier level: a new game from the menu, an earlier visit of the floor)
+# keeps all its numbers but the first 4: the folder's address becomes the address of the next free card - a spot
+# on the shelf a whole number of cards away (0 for the last one). It still matches the rules and stands where he
+# stood (the logs: the tutorial after level 4 - 10 s hiding from a Double Barrel guy who wasn't there; the
+# ghost_probe: all 7 ghosts point at other ghosts, the living ones' folders lie ~100 MB away)
+GHOST_NEAR = 0x400000
+
+
+def is_ghost(record, folder):
+    """Is the card at record a freed one? folder = its first 4 bytes."""
+    far = folder - record
+    return folder == 0 or (abs(far) < GHOST_NEAR and far % RECORD == 0)
+
+
 def is_enemy(mem, record, rules):
     """Does this card match an enemy rule - and not that rule's death sign?
     The whole card is read in ONE go (0xB8 bytes) and the numbers are taken from those bytes:
@@ -203,6 +217,8 @@ def is_enemy(mem, record, rules):
     except OSError:
         return False
     if len(card) < RECORD:
+        return False
+    if is_ghost(record, int.from_bytes(card[:4], "little")):
         return False
 
     # a function inside a function: it sees `card`, `mem` and `record` from is_enemy

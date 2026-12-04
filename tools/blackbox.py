@@ -47,6 +47,7 @@ from core.enemies import (
     find_aim,
     find_me_card,
     is_enemy,
+    is_ghost,
     load_rules,
     matches,
     shelf_cards,
@@ -351,6 +352,8 @@ def describe(card, you, look, lines, table):
         return None
     rule = next((i for i, r in enumerate(rules) if matches(mem, card, *r)), None)
     who = "ENEMY" if is_enemy(mem, card, rules) else "body "
+    if is_ghost(card, read_u32(mem, card)):
+        who = "ghost"  # left from an earlier level (core/enemies.py)
     see = "yes" if can_see(you, xy, lines) else "no "
     # the bot's own sight model: does it think he sees you (with the doors and glass it knows)?
     see += " bot=sees" if card in bot_sees else ""
