@@ -5,7 +5,7 @@ import math
 from core.danger import SEES, corner, cover, line_rows, seen_cells, sees
 from core.path import cell_of, middle, walk_steps
 from core.walls import can_see, pane_lines
-from core.weapons import choose_weapon, held_rank, low_ammo
+from core.weapons import choose_weapon, gun_frame, held_rank, low_ammo
 
 from . import game
 from .act import GRAB_STUCK, reach_of
@@ -84,6 +84,24 @@ HOLD_COVER = 1.5
 BLOCK_HIDES = 3
 BLOCK_FOR = 20.0
 HIDE_AGAIN = 1.0
+# the red arrow over a weapon this close (the spot it points at): the game says take it - a boss's weapon (level 4:
+# a shotgun, then a Double Barrel; an M16 doesn't hurt him). Not a thing to use: LMB there fires a gun (the logs: 2
+# shells into the floor at the Double Barrel the arrow showed - the boss up again, short of them)
+MARKED_NEAR = 40
+# a boss's floor (core/enemies.py load_boss_rules) just cleared: stand this long, ready - a knocked down boss gets
+# up ~1.4 s later as a new card (the logs: down 130.9 -> up 132.4, down 132.6 -> up 134.2 - the bot was off to
+# the car)
+RISE_WAIT = 2.5
+# ...and nobody got up: the last one who fell lies there - a boss writhes on as a card the bot doesn't know (the
+# video: SPACE by him, ~3 s sitting on him, then the arrow over the girl). SPACE at that spot this long at most,
+# FINISH_TAPS taps - dead or not, it's only a moment
+FINISH_FOR = 8.0
+FINISH_TAPS = 20
+# a boss's floor: this many shots of one gun at one man, from closer than IMMUNE_NEAR with nothing between, and he
+# still stands - that gun doesn't hurt his kind (level 4's boss and an M16: "missed - closer", walked at him, 9
+# deaths). Then the weapon under the arrow first, and no walking closer with the useless one
+IMMUNE_SHOTS = 4
+IMMUNE_NEAR = 150
 # no loaded gun, gunmen about (one within SEES of you, seen or behind a wall): one without a gun walking away
 # faster than this, further than CLOSE_IN - let him go, stand where nobody sees you, he comes back on his round.
 # AMBUSH_WAIT at most, then after him anyway (the logs: 1.3 s after a golf guy walking away 159 -> 240, the way
@@ -156,6 +174,15 @@ stepped_at = -math.inf
 # {card: when} the gunmen who saw you, and the weapon we try for under their eyes (xy, since when)
 gunman_seen = {}
 grab_try = None
+# where the weapon under the arrow lay when we went for it, and the kinds taken so ((floor, gun frame)): one of
+# them loaded in hand - the next one under the arrow isn't better (the logs: a shotgun with 4 shells swapped for a
+# Double Barrel with 2, dead at the boss's third rise)
+marked_at = None
+marked_kinds = set()
+# floor -> where the weapon under the arrow lay: after a restart it lies there again, before the arrow is found
+marked_spots = {}
+# (gun frame, enemy kind) - the gun didn't hurt him (see IMMUNE_SHOTS)
+useless = set()
 
 
 # ↖  ↑ ↗
@@ -221,7 +248,7 @@ def decide(eyes, hands, now):
     The first that fits wins: a weapon (empty hands) or the level goal (floor clear), the enemy you see,
     an enemy behind a wall, the red arrow, the car, the stairs, a shown spot."""
     global hold_until, meeting, meeting_since, last_goals, last_hand
-    global stepped_on, stepped_at, grab_try, door_dodge
+    global stepped_on, stepped_at, grab_try, door_dodge, marked_at
     you = eyes.you
     for xy in last_goals:
         if math.dist(xy, you) < TAKEN_NEAR and not any(
@@ -235,6 +262,13 @@ def decide(eyes, hands, now):
         left_arrows.append((eyes.scene, you, now))
     if eyes.hand != last_hand:
         hands.dry_presses = 0  # another weapon in hand: its own clicks count
+        if (
+            marked_at is not None
+            and eyes.gun
+            and math.dist(marked_at, you) < MARKED_NEAR
+        ):
+            # took the gun under the arrow (see MARKED_NEAR)
+            marked_kinds.add((eyes.scene, gun_frame(eyes.hand, game.names)))
     if eyes.gun and (
         hands.dry_presses >= DRY_EMPTY
         or (hands.dry_presses >= 1 and not eyes.ammo_live)
@@ -296,6 +330,30 @@ def decide(eyes, hands, now):
         and eyes.coming.get(card, 0) > COMING_SPEED
         and math.dist(xy, you) < AMBUSH_NEAR
     }
+    # the red arrow over a weapon (see MARKED_NEAR) - or where it was on this floor: on a boss's floor take it
+    # first, enemies about or not, the way blocked a moment or not (the logs: the boss walked at the bot's M16 and
+    # killed it; a bump on the way, "no way" for 5 s - the bot turned to fight him)
+    boss_here = eyes.boss_floor == eyes.scene
+    frame = gun_frame(eyes.hand, game.names) if eyes.gun else None
+    keep = loaded and (eyes.scene, frame) in marked_kinds
+    harmless = loaded and (frame, eyes.target_kind) in useless
+    under_arrow = eyes.arrow is not None and any(
+        math.dist(w[:2], eyes.arrow) < MARKED_NEAR for w in eyes.weapons
+    )
+    point = eyes.arrow if eyes.arrow is not None else marked_spots.get(eyes.scene)
+    marked = None
+    if point is not None and not keep:
+        under = [w for w in eyes.weapons if math.dist(w[:2], point) < MARKED_NEAR]
+        if under:
+            marked = min(under, key=lambda w: math.dist(w[:2], point))[:2]
+    if marked is not None and eyes.still and boss_here:
+        marked_at = marked_spots[eyes.scene] = marked
+        return Plan(
+            grab=marked,
+            goal=marked,
+            close_enough=GRAB_REACH,
+            text=f"TO THE MARKED WEAPON {math.dist(marked, you):3.0f} away",
+        )
 
     grab = None
     if eyes.gun:
@@ -682,6 +740,18 @@ def decide(eyes, hands, now):
             # A lying one can't be shot (bullets fly over him) - he gets executed like with fists.
             # Still up after MISSES shots: something's in the way (an open door) - walk up, act() fires on the way
             missed = hands.shot_at == eyes.target and hands.shots >= MISSES
+            if (
+                boss_here
+                and hands.shot_at == eyes.target
+                and hands.shots >= IMMUNE_SHOTS
+                and enemy_far < IMMUNE_NEAR
+                and can_see(you, target_xy, eyes.lines)
+                and not eyes.behind_door
+                and (frame, eyes.target_kind) not in useless
+            ):
+                useless.add((frame, eyes.target_kind))
+                print(f"\nUSELESS: gun {frame} doesn't hurt kind {eyes.target_kind}")
+            missed = missed and not harmless
             # a gunman who sees you: stand, act() shoots back from here (act.py reach_of: as far as he sees) -
             # every step at him is in his sight (the logs: 249 -> 213 at a Gun 7 guy, into a hall of five)
             close = SHOOT_FROM * reach
@@ -803,7 +873,36 @@ def decide(eyes, hands, now):
             close_enough=0,
             text=f"HUNTING an enemy behind a wall {math.dist(goal, you):3.0f} away",
         )
-    if eyes.car is not None:
+    # a boss's floor, the fight over: wait for him to get up, finish him, then the red arrow
+    # before the car - taken with the right button (the video: the girl he kept, RMB lifts her; the car doesn't
+    # go without her - the wiki)
+    after_fight = boss_here and eyes.cleared_at > eyes.arrived_at and not eyes.still
+    if after_fight and now - eyes.cleared_at < RISE_WAIT:
+        return Plan(
+            stand=True,
+            text=f"WAITING - he may get up, {RISE_WAIT - (now - eyes.cleared_at):.1f} s",
+        )
+    if (
+        after_fight
+        and eyes.fell_at is not None
+        and now - eyes.cleared_at < RISE_WAIT + FINISH_FOR
+        and not (hands.finish_at == eyes.fell_at and hands.finish_taps >= FINISH_TAPS)
+    ):
+        return Plan(
+            goal=eyes.fell_at,
+            close_enough=EXECUTE_WALK,
+            finish=True,
+            text=f"FINISHING the one who fell {math.dist(eyes.fell_at, you):3.0f} away",
+        )
+    girl = (
+        after_fight
+        and eyes.arrow is not None
+        and not any(
+            floor == eyes.scene and math.dist(eyes.arrow, xy) < SAME_ARROW
+            for floor, xy, when in left_arrows
+        )
+    )
+    if eyes.car is not None and not girl:
         # the chapter is done: drive away - beats any stairs (some stay lit) and any arrow (the logs: by the
         # store's counter, over the guy by the dumpster - the bot went there first). A car off the room's edge
         # (the metro: y -28): to the spot in the room under it first, then at it - the way went along the
@@ -836,11 +935,23 @@ def decide(eyes, hands, now):
         left_arrows.append((eyes.scene, arrow, now))
         print(f"\nTHE ARROW at {arrow} stays after {ARROW_TRIES} taps - leaving it")
         arrow = far_arrow = None
+    if under_arrow and boss_here:
+        # over a weapon: one to take, not to use (see MARKED_NEAR) - none while one taken so is loaded in hand
+        arrow = far_arrow = None
+        if marked is not None:
+            marked_at = marked
+            return Plan(
+                grab=marked,
+                goal=marked,
+                close_enough=GRAB_REACH,
+                text=f"TO THE WEAPON UNDER THE ARROW {math.dist(marked, you):3.0f} away",
+            )
     if arrow is not None:
         return Plan(
             goal=arrow,
             close_enough=ARROW_WALK,
             use=True,
+            take=after_fight,
             text=f"TO THE ARROW {math.dist(arrow, you):3.0f} away",
         )
     # floor clear: go to GO! - but never to the stairs you came by, they lead back

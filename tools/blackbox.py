@@ -43,6 +43,7 @@ from datetime import datetime
 
 import core.hands as hands
 from bot.share import MAP_FILE, NOW_FILE
+from core.arrow import ArrowWatch
 from core.enemies import (
     find_aim,
     find_me_card,
@@ -150,6 +151,20 @@ WALKING = {"W", "A", "S", "D"}
 ME_LAYER, AIM_LAYER, WALL_LAYER = 0x2C, 0xAF, 0x9
 LOOK_NEAR = 8  # the look is this close to an enemy -> your character looks at him
 ITEM_NEAR = 60  # weapons appearing / disappearing this close to you are events (far ones are noise)
+# a card no enemy rule knows that walks about: a new kind of enemy (the logs: the bald man after level 4's
+# "run to the car" - nobody saw him, he killed the bot twice). Walks = a step of MOVER_STEP..MOVER_JUMP between
+# two slow looks MOVER_STEPS times in a row (a card spot the game gives to something new jumps once, then stands:
+# the first try told every blood drop after a restart), lived MOVER_AGE (a thrown weapon flies shorter). Told
+# again every MOVER_AGAIN while it walks
+MOVER_AGE = 1.0
+MOVER_STEP = 2
+MOVER_JUMP = 60
+MOVER_STEPS = 3
+MOVER_AGAIN = 1.0
+# the red arrow (core/arrow.py): a new spot it points at is an event when it's this far from the last one; gone
+# after this long without it (the search misses it in some looks)
+ARROW_MOVED = 24
+ARROW_GONE = 2.0
 BOT_OLD = 1.0  # hmbot's status file older than this = the bot doesn't run (like tools/radar.py)
 DEAD_NEAR = 100  # your dead card this close to where you were last = you died
 # hidden at least this long and back far away while no stairs / car lit lately = a restart after a death
@@ -168,6 +183,8 @@ GONE_AFTER = 3.0  # hidden longer than this = not just sitting on an enemy
 # So only hidden LONGER than this can be a death
 DEATH_AFTER = 2.0
 SPACE_BEFORE = 0.5  # hidden this soon after SPACE = probably an execution
+# ...and one that started right after SPACE: a boss's takes longer (level 4: 3.2 s - "YOU DIED", he wasn't)
+EXEC_AFTER = 4.0
 AFTER = {
     "death": 1.0,
     "stuck": 0.5,
@@ -185,6 +202,10 @@ hands.find_look(mem, find_aim(mem))
 hands.find_button(mem)
 rules = load_rules()
 names = load_names()
+# the red arrow over what to take / use (the marked weapon after level 4's cutscene): all memory once (~0.5 s),
+# then a piece every slow look, and all again on every new floor
+watch = ArrowWatch(mem, regions)
+watch.search_all()
 started = time.monotonic()
 
 
@@ -373,6 +394,11 @@ items = {"stairs": None, "car": None, "goals": set(), "weapons": set(), "map": N
 alive = {}  # enemy card -> where he was, last sample
 alive_pic = {}  # enemy card -> his picture (+0xA0), last sample
 dropped_out = []  # (when, where, card, picture) of enemies that just left the list - who dropped what
+# (when, where) of the enemies that just died, and the new cards already told about - see "where one died"
+deaths, told_new = [], set()
+movers = {}  # {card: [where last look, when first seen, steps in a row, when last told]} - see MOVER_STEPS
+arrow_was = None  # where the red arrow pointed when last told
+arrow_seen = -math.inf  # when it was last found
 hand = None
 you = last_you = None
 hidden_since, gone_told, dead_told = None, False, False
@@ -380,6 +406,7 @@ dead_seen = (
     False  # while hidden: your dead-looking card was there (an execution shows it too!)
 )
 r_hidden = False  # while hidden: R was pressed (restart after a death)
+by_space = False  # while hidden: it started right after SPACE (see EXEC_AFTER)
 still_xy, still_since, stuck_told = None, 0, False
 f9_before = False
 last_space = -math.inf  # when SPACE was held last
@@ -424,6 +451,76 @@ try:
                 candidates = [
                     c for c in shelf if any(matches(mem, c, *r) for r in rules)
                 ]
+                if "enemies" in what and you is not None:
+                    known = set(candidates)
+                    there = set()
+                    for card in shelf:
+                        if card in known:
+                            continue
+                        try:
+                            layer = read_kind(mem, card, 0, 0x14)
+                            if layer in (WALL_LAYER, ME_LAYER, AIM_LAYER):
+                                continue
+                            xy = xy_of(card)
+                            there.add(card)
+                            seen = movers.setdefault(card, [xy, now, 0, -math.inf])
+                            step = math.dist(xy, seen[0])
+                            seen[0] = xy
+                            seen[2] = (
+                                seen[2] + 1 if MOVER_STEP < step < MOVER_JUMP else 0
+                            )
+                            # a card new on the shelf right where an enemy just died: what lies there now (a shot
+                            # boss: his card says dead, he writhes on the floor as another one - level 4)
+                            if card not in told_new and any(
+                                abs(seen[1] - when) < DROP_TIME
+                                and math.dist(xy, where) < DROP_NEAR
+                                for when, where in deaths
+                            ):
+                                told_new.add(card)
+                                events.append(
+                                    f"new card {card:#x} at {spot(xy)} where one died"
+                                    f"  layer {layer:#x}"
+                                    f"  +0x10 {read_kind(mem, card, 0, 0x10):#x}"
+                                    f"  +0xA0 {read_kind(mem, card, 0, 0xA0):#x}"
+                                    f"  +0xB4 {read_u32(mem, card + 0xB4)}"
+                                    f"  {'table' if card in records else 'SHELF'}"
+                                )
+                            if (
+                                now - seen[1] >= MOVER_AGE
+                                and seen[2] >= MOVER_STEPS
+                                and math.dist(xy, you) < args.range
+                                and now - seen[3] > MOVER_AGAIN
+                            ):
+                                seen[3] = now
+                                try:
+                                    picture = f"{read_kind(mem, card, 1, 0x10):#x}"
+                                except OSError:
+                                    picture = "?"
+                                events.append(
+                                    f"unknown mover {card:#x} at {spot(xy)} far {math.dist(xy, you):3.0f}"
+                                    f"  layer {layer:#x}"
+                                    f"  +0x10 {read_kind(mem, card, 0, 0x10):#x}"
+                                    f"  +0xA0 {read_kind(mem, card, 0, 0xA0):#x}"
+                                    f"  picture {picture}"
+                                    f"  {'table' if card in records else 'SHELF'}"
+                                )
+                        except OSError:
+                            continue
+                    for card in set(movers) - there:
+                        del movers[card]
+                    told_new &= there
+                    deaths[:] = [d for d in deaths if now - d[0] < DROP_TIME]
+                    tip = watch.update(now, 1)
+                    if tip is not None:
+                        if arrow_was is None or math.dist(tip, arrow_was) > ARROW_MOVED:
+                            events.append(
+                                f"the red arrow points at {spot(tip)}, {math.dist(tip, you):3.0f} away"
+                            )
+                            arrow_was = tip
+                        arrow_seen = now
+                    elif arrow_was is not None and now - arrow_seen > ARROW_GONE:
+                        events.append("the red arrow is gone")
+                        arrow_was = None
                 if "items" in what:
                     stairs, car = (
                         find_stairs(mem, records),
@@ -510,6 +607,8 @@ try:
                             f"{len(blocked_cells(boxes))} blocked cells"
                         )
                         items["map"] = len(boxes)
+                        watch.search_all()  # a new floor: its arrow may sit anywhere
+                        movers.clear()  # its cards are new things in old spots
                         # every box as the game has it (left, top, right, bottom) - the walls, the doors, the
                         # glass - so a death by a wall can be checked against what's really there
                         found = box_cards(mem, shelf_cards(mem, records, 1024))
@@ -580,7 +679,8 @@ try:
                 sample = f"(hidden)  keys {' '.join(sorted(held)) or '-'}"  # e.g. the bot hitting while sitting on him
             if hidden_since is None:
                 hidden_since = now
-                if now - last_space < SPACE_BEFORE:
+                by_space = now - last_space < SPACE_BEFORE
+                if by_space:
                     events.append("you're hidden right after SPACE - an execution?")
                 else:
                     events.append(
@@ -608,7 +708,10 @@ try:
                 dead_seen
                 and not dead_told
                 and walls_now
-                and (now - hidden_since > DEATH_AFTER or r_hidden)
+                and (
+                    now - hidden_since > (EXEC_AFTER if by_space else DEATH_AFTER)
+                    or r_hidden
+                )
             ):
                 events.append("YOU DIED" + (" (R pressed)" if r_hidden else ""))
                 dead_told = True
@@ -692,6 +795,8 @@ try:
                         f"enemy {card:#x} {'died' if died else 'is gone'} at {spot(alive[card])}"
                     )
                     dropped_out.append((now, alive[card], card, alive_pic.pop(card, 0)))
+                    if died:
+                        deaths.append((now, alive[card]))
                 alive = now_alive
                 if near_text:
                     details += near_text

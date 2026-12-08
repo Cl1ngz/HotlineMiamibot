@@ -30,6 +30,8 @@ class Eyes:
     before: tuple | None = None
     # the same without the furniture - walk() tries it when there's no other way
     hard_blocked: set = field(default_factory=set)
+    # the walls' and the glass's cells alone, without the cells learned solid (walk.py WALLED_IN)
+    box_blocked: set = field(default_factory=set)
     weapons: list = field(default_factory=list)
     # our empty guns: where they lie (never pick them up again), our almost empty ones (only with empty hands),
     # and the one that just left the hand (frame, when, empty?) - it lands a moment later; the guns on the floor
@@ -60,11 +62,17 @@ class Eyes:
     opened: dict = field(default_factory=dict)
     shut: list | None = None
     arrow: tuple | None = None
+    # the floor a boss was seen on (core/enemies.py load_boss_rules): the red arrow shows his weapon there
+    boss_floor: str = ""
     arrow_seen_at: float = (
         -math.inf
     )  # when the arrow was found last (see.py keeps it ARROW_KEEP)
     arrived_at: float = -math.inf
     cleared_at: float = -math.inf  # when the last enemy of the floor died
+    # where the last one who dropped out of the enemies stood (died or knocked down) - decide.py FINISH_FOR
+    fell_at: tuple | None = None
+    # the target's card +0x14 (his kind) - decide.py IMMUNE_SHOTS
+    target_kind: int | None = None
     came_by: tuple | None = None
     rescan_until: float = (
         0  # until when enemies are looked for on the whole shelf every frame
@@ -161,9 +169,14 @@ class Hands:
     still_at: tuple = (0, 0)
     still_spots: dict = field(default_factory=dict)
     still_since: float = 0
+    # dialogue clicks since then (a loaded gun: act.py TALK_GUN_CLICKS at most)
+    talk_clicks: int = 0
     # the thing we're tapping LMB on now and how many taps it got (they start again for a new thing)
     use_goal: tuple | None = None
     use_taps: int = 0
+    # the spot we tap SPACE on to finish the one who fell (decide.py FINISH_FOR), and the taps it got
+    finish_at: tuple | None = None
+    finish_taps: int = 0
     # while grabbing: where you stand, since when (only you - not moving by a weapon: press from further)
     stood_at: tuple = (0, 0)
     stood_since: float = 0
@@ -229,4 +242,8 @@ class Plan:
     throw: bool = False
     # standing still on purpose, waiting for someone: no idle LMB taps (a swing at the air when he comes)
     stand: bool = False
+    # at the goal tap SPACE: sit on the one who fell there (decide.py FINISH_FOR)
+    finish: bool = False
+    # what the arrow points at is TAKEN with the right button (the girl after the boss, decide.py)
+    take: bool = False
     text: str = ""  # the status line

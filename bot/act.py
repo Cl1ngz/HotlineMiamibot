@@ -98,6 +98,12 @@ NEW_USE = 20  # the goal moved this far: a new thing to use (the arrow bobs ~3)
 # turns, the camera jumped between them (on the way to the dumpster)
 USE_LOOK = 48
 STUCK_TAP_AFTER = 0.5  # you want to walk but nothing moved this long: a dialogue holds you - click it away
+# ...with a loaded gun (the click may fire): only on a boss's floor (his cutscene), only after this long - longer
+# than a new floor holds you (~2 s) - this many times, this far apart (the logs: the cutscene held the bot 11 s,
+# shotgun loaded, the user's click ended it, no shot; a whole M16, 24 shots, into a wall before - few clicks)
+TALK_GUN_AFTER = 2.5
+TALK_GUN_CLICKS = 3
+TALK_GUN_EVERY = 1.0
 # you alone haven't moved this long while you want to walk, an empty gun in hand: throw it (the logs: 25 s in a
 # doorway with an empty Double Barrel, every key held in vain - the right button freed him at once)
 STUCK_THROW_AFTER = 2.0
@@ -342,8 +348,9 @@ def act(plan, eyes, hands, now):
             and hands.right_up_at is None
             and now >= hands.next_swing
         ):
-            if eyes.hand in EMPTY_HANDS and hands.use_taps >= USE_LEFT:
-                # LMB did nothing USE_LEFT times: maybe it's to be TAKEN (the shop) - the right button
+            if plan.take or (eyes.hand in EMPTY_HANDS and hands.use_taps >= USE_LEFT):
+                # LMB did nothing USE_LEFT times: maybe it's to be TAKEN (the shop) - the right button. Or the
+                # plan says so (the girl after the boss: the right button lifts her, a gun in hand or not)
                 press_right(game.mem, game.mem_rw)
                 hands.right_up_at = now + HOLD
             else:
@@ -353,6 +360,20 @@ def act(plan, eyes, hands, now):
             hands.next_swing = now + USE_EVERY
     else:
         hands.use_goal = None
+    if plan.finish:
+        # sit on the one who fell at the goal (decide.py FINISH_FOR): SPACE as by a lying one
+        if hands.finish_at != plan.goal:
+            hands.finish_at, hands.finish_taps = plan.goal, 0
+        if (
+            math.dist(plan.goal, eyes.you) < EXECUTE_REACH
+            and hands.space_up_at is None
+            and now >= hands.next_swing
+        ):
+            key_down(game.mem, game.mem_rw, KEY_SPACE)
+            hands.space_up_at = now + EXEC_TAP
+            hands.next_swing = now + EXEC_EVERY
+            hands.mounted_until = now + MOUNTED_FOR
+            hands.finish_taps += 1
     # a dialogue stops the whole game: you want to walk, but neither you nor any enemy moves - the ones behind
     # the walls too -> click the text away (stuck at a wall in a fight is different: the enemies keep coming.
     # Only the ones in sight counted before - the logs: 6 s swinging the pipe at a counter while two walked about)
@@ -363,6 +384,7 @@ def act(plan, eyes, hands, now):
         math.dist(xy, hands.still_spots.get(card, xy)) > MOVED_A_BIT
         for card, xy in eyes.hidden.items()
     )
+    loaded = eyes.gun and eyes.ammo != 0
     if not wants_to_walk or someone_moved:
         # start counting again from here
         hands.still_at, hands.still_spots, hands.still_since = (
@@ -370,16 +392,25 @@ def act(plan, eyes, hands, now):
             dict(eyes.hidden),
             now,
         )
+        hands.talk_clicks = 0
     elif (
         now - hands.still_since > STUCK_TAP_AFTER
         and hands.release_at is None
         and now >= hands.next_swing
-        # not with a loaded gun - it fires (the logs: a whole M16, 24 shots, into a wall)
-        and not (eyes.gun and eyes.ammo != 0)
+        # a loaded gun fires: see TALK_GUN_AFTER
+        and (
+            not loaded
+            or (
+                eyes.boss_floor == eyes.scene
+                and now - hands.still_since > TALK_GUN_AFTER
+                and hands.talk_clicks < TALK_GUN_CLICKS
+            )
+        )
     ):
         # everything has stood still for a while: a dialogue - click it on
         click(hands, now)
-        hands.next_swing = now + USE_EVERY
+        hands.next_swing = now + (TALK_GUN_EVERY if loaded else USE_EVERY)
+        hands.talk_clicks += 1
     if not wants_to_walk or math.dist(eyes.you, hands.frozen_at) > MOVED_A_BIT:
         hands.frozen_at, hands.frozen_since = eyes.you, now
     elif (

@@ -187,6 +187,18 @@ def save_dead_checks(checks):
     save_address("dead", [number for kind, check in checks for number in kind + check])
 
 
+# the bosses: enemy rules (where, offset, value) whose floor plays by other rules - the red arrow shows the weapon
+# for him, he gets up after a knockdown, he's finished by hand, the arrow goes before the car (bot/decide.py).
+# Added like the rules, one a boss: a new boss = his rule here, no new code
+def load_boss_rules():
+    flat = read_flat("boss")
+    return [tuple(flat[i : i + 3]) for i in range(0, len(flat) - 2, 3)]
+
+
+def save_boss_rules(rules):
+    save_address("boss", [number for rule in rules for number in rule])
+
+
 def matches(mem, record, where, offset, value):
     try:
         return read_kind(mem, record, where, offset) == value

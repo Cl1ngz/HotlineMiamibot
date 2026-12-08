@@ -6,7 +6,7 @@ from collections import Counter
 
 from core import lockon
 from core.danger import SEES, cuts, line_rows, seen_cells, sees
-from core.enemies import find_me_card, is_enemy, shelf_cards
+from core.enemies import find_me_card, is_enemy, matches, shelf_cards
 from core.memory import X_OFF, Y_OFF, read_double, read_kind, table_cards, where
 from core.path import area_of, blocked_cells, cell_of
 from core.scenes import line_key, save_doors, save_see, scene_id
@@ -408,7 +408,8 @@ def see(eyes, now):
             )
             # + the cells the bot bumped into twice here, any run (solid.json): furniture the map doesn't know
             solid = {tuple(cell) for cell in game.solid.get(scene, [])}
-            blocked = blocked_cells(boxes) | solid
+            eyes.box_blocked = blocked_cells(boxes)
+            blocked = eyes.box_blocked | solid
             # only the wall pieces and the fake doors: walk() tries it when there's no other way. The furniture
             # (boxes not set at their own spot) and the "glass" (a thin plank) can be things you walk through:
             # on the street by the metro the white lines on the road were "glass", cutting the street in two -
@@ -542,6 +543,10 @@ def see(eyes, now):
 
     # still = enemies RIGHT NOW (a body drops out at once); someone dropped out -> rescan the shelf for a moment
     still = [card for card in eyes.enemies if is_enemy(shelf, card, game.rules)]
+    # where the last one who dropped out stood (decide.py FINISH_FOR)
+    for card in eyes.still:
+        if card not in still and card in eyes.hidden:
+            eyes.fell_at = eyes.hidden[card]
     if eyes.still and not still:
         eyes.cleared_at = now  # the last one just died
     eyes.still = still
@@ -561,6 +566,9 @@ def see(eyes, now):
     }
     # everyone who can shoot you, seen or behind a wall: standing with a gun, or sitting (weapon unknown)
     eyes.hidden = where(shelf, eyes.still)
+    # a boss about (core/enemies.py load_boss_rules): his floor plays by other rules (decide.py)
+    if any(matches(shelf, card, *rule) for card in eyes.hidden for rule in game.bosses):
+        eyes.boss_floor = eyes.scene
     update_doors(eyes, now)
     eyes.shooters, eyes.sitters = {}, {}
     for card, xy in eyes.hidden.items():
@@ -647,6 +655,9 @@ def see(eyes, now):
         shoot = eyes.threats if loaded else {}
         pick = danger or shoot or eyes.spots
     eyes.target = lockon.choose_target(pick, eyes.you)
+    eyes.target_kind = (
+        read_kind(shelf, eyes.target, 0, 0x14) if eyes.target is not None else None
+    )
     eyes.lying = (
         eyes.target is not None and read_kind(shelf, eyes.target, 0, 0x10) in KNOCKED
     )
@@ -728,17 +739,25 @@ def see(eyes, now):
     )
     # the red arrow only when nobody is left (not needed in a fight, and it costs a little every frame), not with
     # the car ready (decide() goes to it first). Nothing else to go to: search harder - the bot only stands
-    # meanwhile (the logs: 1 MB a frame, 2.8 s standing out of the building before the arrow to the dumpster)
-    if eyes.still or eyes.car is not None:
+    # meanwhile (the logs: 1 MB a frame, 2.8 s standing out of the building before the arrow to the dumpster).
+    # A boss's floor: with them about too, it shows the weapon for him (decide.py MARKED_NEAR) - and after him the
+    # girl. Never with a target: those frames stay short, the arrow is kept (the logs: searched in the boss fight -
+    # the crosshair on him every other frame, on the mouse's spot between)
+    boss_here = eyes.boss_floor == eyes.scene
+    fight = eyes.target is not None
+    if fight or (not boss_here and (eyes.still or eyes.car is not None)):
         arrow = None
     else:
         # a frame that read the enemies, the items or the walls already searches no new memory
         busy = any(part != "sight" for part in took)
-        pieces = 0 if busy else 1 if eyes.stairs is not None else ARROW_HURRY
+        hurry = eyes.stairs is None and eyes.car is None and not eyes.still
+        pieces = 0 if busy else ARROW_HURRY if hurry else 1
         arrow = game.watch.update(now, pieces)
     if arrow is not None:
         eyes.arrow, eyes.arrow_seen_at = arrow, now
-    elif eyes.still or now - eyes.arrow_seen_at > ARROW_KEEP:
+    elif (eyes.still and not boss_here) or (
+        not fight and now - eyes.arrow_seen_at > ARROW_KEEP
+    ):
         eyes.arrow = None
     total = time.perf_counter() - clock
     if total > SLOW_SEE:

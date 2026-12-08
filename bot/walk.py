@@ -37,6 +37,13 @@ SOLID_SAVE = 2
 # start ~7 s (the logs: 7 s on the start spot, his picture 0x10d for 0.5 s, then he walked; 3 fake bumps learned).
 # Bumps count again once you've moved from the arrival spot, or after SETTLE
 SETTLE = 8
+# ...and for this long after you came no bump goes into solid.json (it's still learned for a while): a cutscene
+# holds you here, any push is "a bump" (the logs: the boss's floor, (33, 21) saved during his cutscene - the only
+# way out of the stairs' corner, 9 deaths standing there)
+SOLID_AFTER = 6.0
+# no way to the goal, and the cells learned solid this close round you cut it off: they're wrong (a cutscene's
+# "bumps", see SOLID_AFTER) - forgotten, out of solid.json too
+WALLED_IN = 40
 # ...but the game holds you only after a pause (a death, a floor behind a black screen, a chapter's start):
 # walk() not called this long before = you were gone. Off the stairs there's none - the new floor's walls are
 # read a moment later, and that counted as "just came" (the logs: pushing A into a wall the old floor's walls
@@ -155,6 +162,10 @@ def walk(plan, eyes, legs, now):
                         y + STAIRS_SIZE,
                     )
                     stairs_cells = set(blocked_cells([box]))
+                    # you stand on them (backed onto the ones you came by, in a fight): from inside them no way
+                    # out at all (the logs: the boss down, "TO THE CAR" 3 s on the spot, no key held)
+                    if cell_of(you) in stairs_cells:
+                        stairs_cells = set()
                 # a thing to use: the cells learned solid round it (solid.json) don't count - pushing at it
                 # taught them, it stands in furniture (the logs: the arrow at (261, 150) walled in, no way to it)
                 round_use = set()
@@ -223,6 +234,34 @@ def walk(plan, eyes, legs, now):
                             print(
                                 "\nthe bumps cut the goal off - forgot them, taking the way through"
                             )
+                if cell_of(legs.path[-1]) != cell_of(goal):
+                    # still cut off: by cells learned solid right round you? (see WALLED_IN)
+                    near = {
+                        tuple(cell)
+                        for cell in game.solid.get(eyes.scene, [])
+                        if math.dist(middle(tuple(cell)), you) < WALLED_IN
+                        and tuple(cell) not in eyes.box_blocked
+                    }
+                    if near:
+                        free = find_path(
+                            you,
+                            goal,
+                            (avoid | set(legs.learned)) - near,
+                            costly=fire,
+                            extra=FIRE_COST,
+                            area=eyes.area,
+                        )
+                        if cell_of(free[-1]) == cell_of(goal):
+                            legs.path = free
+                            game.solid[eyes.scene] = [
+                                cell
+                                for cell in game.solid[eyes.scene]
+                                if tuple(cell) not in near
+                            ]
+                            save_solid(game.solid)
+                            eyes.blocked -= near
+                            eyes.hard_blocked -= near
+                            print(f"\nWALLED IN by solid {sorted(near)} - forgot them")
                 # no way to the goal (the way ends at the cell closest to it): tell decide() to leave it a while.
                 # A thing to use (the arrow's) is used from USE_REACH - its own cell may be furniture (the logs:
                 # the arrow at (261, 150), 20 s back and forth between it and the stairs, used from 22 away)
@@ -264,11 +303,13 @@ def walk(plan, eyes, legs, now):
             now,
         )  # not pushing, or moving fine: count again
     elif now - legs.pushed_since > BUMP_AFTER and settled and not frozen:
-        # that cell is blocked for a while - for long if we bumped into it before on this floor
+        # that cell is blocked for a while - for long if we bumped into it before on this floor (not counted
+        # right after you came: see SOLID_AFTER)
         spot = (eyes.scene, cell_of(point))
-        legs.bumps[spot] = legs.bumps.get(spot, 0) + 1
+        if now - legs.arrived_at > SOLID_AFTER:
+            legs.bumps[spot] = legs.bumps.get(spot, 0) + 1
         legs.learned[cell_of(point)] = now + (
-            FORGET_AFTER if legs.bumps[spot] == 1 else SOLID_FOR
+            FORGET_AFTER if legs.bumps.get(spot, 0) <= 1 else SOLID_FOR
         )
         if cell_of(point) in eyes.blocked and eyes.scene not in game.trust_full:
             # a box the full map knew: on this floor that map is right, the shortcut past the furniture isn't
@@ -278,7 +319,7 @@ def walk(plan, eyes, legs, now):
         door = door_at(you, eyes.doors)
         cell = list(cell_of(point))
         if (
-            legs.bumps[spot] >= SOLID_SAVE
+            legs.bumps.get(spot, 0) >= SOLID_SAVE
             and door is None
             and not by_use
             and cell not in game.solid.get(eyes.scene, [])
