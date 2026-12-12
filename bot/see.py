@@ -178,13 +178,14 @@ def sort_weapons(eyes, floor, now):
         # it must still be new after it (the logs: the empty shotgun dropped by an execution taken for a loaded
         # one - the bot walked to it, clicked it, threw it: 1.4 s, the knife gone)
         eyes.floor_guns = guns
-    eyes.weapons = []
+    eyes.weapons, eyes.floor_weapons = [], []
     for x, y, frame in floor:
         if any(math.dist((x, y), xy) < SAME_SPOT for xy in eyes.out_of_reach):
             continue  # walk() pushed at it and couldn't get there (it lies on a counter, in a wall's edge)
         info = game.names.get(frame, {})
         if info.get("kind") == "melee":
             eyes.weapons.append((x, y, info.get("rank", 0)))
+            eyes.floor_weapons.append((x, y, frame))
         elif (
             info.get("kind") == "gun"
             and info.get("hand")
@@ -193,6 +194,7 @@ def sort_weapons(eyes, floor, now):
             # ours, almost empty: better than nothing, worse than any other gun (no swapping back and forth)
             low = any(math.dist((x, y), xy) < SAME_SPOT for xy in eyes.low_guns)
             eyes.weapons.append((x, y, GUN_RANK - 1 if low else GUN_RANK))
+            eyes.floor_weapons.append((x, y, frame))
 
 
 def fired(old_hand, hand):
@@ -567,8 +569,10 @@ def see(eyes, now):
     # everyone who can shoot you, seen or behind a wall: standing with a gun, or sitting (weapon unknown)
     eyes.hidden = where(shelf, eyes.still)
     # a boss about (core/enemies.py load_boss_rules): his floor plays by other rules (decide.py)
-    if any(matches(shelf, card, *rule) for card in eyes.hidden for rule in game.bosses):
-        eyes.boss_floor = eyes.scene
+    eyes.boss_xy = None
+    for card, xy in eyes.hidden.items():
+        if any(matches(shelf, card, *rule) for rule in game.bosses):
+            eyes.boss_floor, eyes.boss_xy = eyes.scene, xy
     update_doors(eyes, now)
     eyes.shooters, eyes.sitters = {}, {}
     for card, xy in eyes.hidden.items():

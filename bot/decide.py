@@ -5,7 +5,7 @@ import math
 from core.danger import SEES, corner, cover, line_rows, seen_cells, sees
 from core.path import cell_of, middle, walk_steps
 from core.walls import can_see, pane_lines
-from core.weapons import choose_weapon, gun_frame, held_rank, low_ammo
+from core.weapons import choose_weapon, gun_frame, held_rank, low_ammo, pictures
 
 from . import game
 from .act import GRAB_STUCK, reach_of
@@ -88,6 +88,11 @@ HIDE_AGAIN = 1.0
 # a shotgun, then a Double Barrel; an M16 doesn't hurt him). Not a thing to use: LMB there fires a gun (the logs: 2
 # shells into the floor at the Double Barrel the arrow showed - the boss up again, short of them)
 MARKED_NEAR = 40
+# a boss's floor, no weapon in hand that hurts him: he's closer than this to the weapon you go for, and this close
+# to you - run from him first; no such weapon lying at all - run while he's closer than FLEE_FAR (the logs: the bot
+# stood and shot the M16 at him, he walked up and killed it, 13 times)
+FLEE_NEAR = 100
+FLEE_FAR = 180
 # a boss's floor (core/enemies.py load_boss_rules) just cleared: stand this long, ready - a knocked down boss gets
 # up ~1.4 s later as a new card (the logs: down 130.9 -> up 132.4, down 132.6 -> up 134.2 - the bot was off to
 # the car)
@@ -174,13 +179,10 @@ stepped_at = -math.inf
 # {card: when} the gunmen who saw you, and the weapon we try for under their eyes (xy, since when)
 gunman_seen = {}
 grab_try = None
-# where the weapon under the arrow lay when we went for it, and the kinds taken so ((floor, gun frame)): one of
-# them loaded in hand - the next one under the arrow isn't better (the logs: a shotgun with 4 shells swapped for a
-# Double Barrel with 2, dead at the boss's third rise)
-marked_at = None
-marked_kinds = set()
-# floor -> where the weapon under the arrow lay: after a restart it lies there again, before the arrow is found
-marked_spots = {}
+# floor -> the kinds (frames) of weapon the red arrow showed there: on a boss's floor only those hurt him. One of
+# them in hand (loaded): fight; any other: get one, run from him meanwhile. Not swapped for the next one the arrow
+# shows (the logs: a shotgun with 4 shells swapped for a Double Barrel with 2, dead at the boss's third rise)
+marked_frames = {}
 # (gun frame, enemy kind) - the gun didn't hurt him (see IMMUNE_SHOTS)
 useless = set()
 
@@ -211,6 +213,16 @@ def back_off_point(you, threats, blocked, lines):
             best, best_far = step, far
     # None = every free step takes you closer to someone: cornered
     return best
+
+
+def held_frame(hand):
+    """The frame of what your hand holds (a gun at rest or firing, a melee weapon at rest), or None."""
+    frame = gun_frame(hand, game.names)
+    if frame is not None:
+        return frame
+    return next(
+        (f for f, info in game.names.items() if hand in pictures(info, "hand")), None
+    )
 
 
 def can_reach(eyes, xy, now):
@@ -248,7 +260,7 @@ def decide(eyes, hands, now):
     The first that fits wins: a weapon (empty hands) or the level goal (floor clear), the enemy you see,
     an enemy behind a wall, the red arrow, the car, the stairs, a shown spot."""
     global hold_until, meeting, meeting_since, last_goals, last_hand
-    global stepped_on, stepped_at, grab_try, door_dodge, marked_at
+    global stepped_on, stepped_at, grab_try, door_dodge
     you = eyes.you
     for xy in last_goals:
         if math.dist(xy, you) < TAKEN_NEAR and not any(
@@ -262,13 +274,6 @@ def decide(eyes, hands, now):
         left_arrows.append((eyes.scene, you, now))
     if eyes.hand != last_hand:
         hands.dry_presses = 0  # another weapon in hand: its own clicks count
-        if (
-            marked_at is not None
-            and eyes.gun
-            and math.dist(marked_at, you) < MARKED_NEAR
-        ):
-            # took the gun under the arrow (see MARKED_NEAR)
-            marked_kinds.add((eyes.scene, gun_frame(eyes.hand, game.names)))
     if eyes.gun and (
         hands.dry_presses >= DRY_EMPTY
         or (hands.dry_presses >= 1 and not eyes.ammo_live)
@@ -330,30 +335,54 @@ def decide(eyes, hands, now):
         and eyes.coming.get(card, 0) > COMING_SPEED
         and math.dist(xy, you) < AMBUSH_NEAR
     }
-    # the red arrow over a weapon (see MARKED_NEAR) - or where it was on this floor: on a boss's floor take it
-    # first, enemies about or not, the way blocked a moment or not (the logs: the boss walked at the bot's M16 and
-    # killed it; a bump on the way, "no way" for 5 s - the bot turned to fight him)
+    # a boss's floor: the kinds of weapon the red arrow shows (see marked_frames) - the only ones that hurt him
     boss_here = eyes.boss_floor == eyes.scene
     frame = gun_frame(eyes.hand, game.names) if eyes.gun else None
-    keep = loaded and (eyes.scene, frame) in marked_kinds
     harmless = loaded and (frame, eyes.target_kind) in useless
+    marks = marked_frames.setdefault(eyes.scene, set()) if boss_here else set()
     under_arrow = eyes.arrow is not None and any(
-        math.dist(w[:2], eyes.arrow) < MARKED_NEAR for w in eyes.weapons
+        math.dist((x, y), eyes.arrow) < MARKED_NEAR for x, y, f in eyes.floor_weapons
     )
-    point = eyes.arrow if eyes.arrow is not None else marked_spots.get(eyes.scene)
-    marked = None
-    if point is not None and not keep:
-        under = [w for w in eyes.weapons if math.dist(w[:2], point) < MARKED_NEAR]
-        if under:
-            marked = min(under, key=lambda w: math.dist(w[:2], point))[:2]
-    if marked is not None and eyes.still and boss_here:
-        marked_at = marked_spots[eyes.scene] = marked
-        return Plan(
-            grab=marked,
-            goal=marked,
-            close_enough=GRAB_REACH,
-            text=f"TO THE MARKED WEAPON {math.dist(marked, you):3.0f} away",
+    if boss_here and under_arrow:
+        marks.update(
+            f
+            for x, y, f in eyes.floor_weapons
+            if math.dist((x, y), eyes.arrow) < MARKED_NEAR
         )
+    if marks:
+        armed = held_frame(eyes.hand) in marks and (not eyes.gun or eyes.ammo != 0)
+    else:
+        # none shown yet: any gun - until it proves useless
+        armed = loaded and not harmless
+    marked = None
+    if boss_here and not armed:
+        lying = [(x, y) for x, y, f in eyes.floor_weapons if f in marks]
+        if lying:
+            marked = min(lying, key=lambda xy: math.dist(xy, you))
+    boss_far = math.dist(eyes.boss_xy, you) if eyes.boss_xy is not None else math.inf
+    if boss_here and eyes.still and not armed:
+        # no weapon that hurts him: get one, run from him on the way (see FLEE_NEAR)
+        cut_off = (
+            marked is not None
+            and boss_far < FLEE_NEAR
+            and math.dist(eyes.boss_xy, marked) < math.dist(you, marked)
+        )
+        if marked is not None and not cut_off:
+            return Plan(
+                grab=marked,
+                goal=marked,
+                close_enough=GRAB_REACH,
+                text=f"TO THE MARKED WEAPON {math.dist(marked, you):3.0f} away, "
+                f"the boss {boss_far:3.0f} away",
+            )
+        if boss_far < (FLEE_NEAR if marked is not None else FLEE_FAR):
+            back = back_off_point(you, [eyes.boss_xy], eyes.blocked, eyes.lines)
+            if back is not None:
+                return Plan(
+                    goal=back,
+                    close_enough=0,
+                    text=f"RUNNING from the boss {boss_far:3.0f} away - nothing that hurts him",
+                )
 
     grab = None
     if eyes.gun:
@@ -935,11 +964,10 @@ def decide(eyes, hands, now):
         left_arrows.append((eyes.scene, arrow, now))
         print(f"\nTHE ARROW at {arrow} stays after {ARROW_TRIES} taps - leaving it")
         arrow = far_arrow = None
-    if under_arrow and boss_here:
-        # over a weapon: one to take, not to use (see MARKED_NEAR) - none while one taken so is loaded in hand
+    if under_arrow and boss_here and not after_fight:
+        # over a weapon: one to take, not to use (see MARKED_NEAR) - none while one that hurts him is in hand
         arrow = far_arrow = None
         if marked is not None:
-            marked_at = marked
             return Plan(
                 grab=marked,
                 goal=marked,

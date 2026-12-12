@@ -73,6 +73,10 @@ class Eyes:
     fell_at: tuple | None = None
     # the target's card +0x14 (his kind) - decide.py IMMUNE_SHOTS
     target_kind: int | None = None
+    # where the boss stands (core/enemies.py load_boss_rules), None: none about
+    boss_xy: tuple | None = None
+    # [(x, y, frame)] the weapons on the floor the bot may take (like weapons, with the kind)
+    floor_weapons: list = field(default_factory=list)
     came_by: tuple | None = None
     rescan_until: float = (
         0  # until when enemies are looked for on the whole shelf every frame
@@ -215,6 +219,8 @@ class Legs:
     arrived_from: tuple = (0, 0)
     # the last frame walk() ran (a gap = you were gone), and did the game hold you at the last arrival
     walked_at: float = -math.inf
+    # when walk() ran again after a pause (walk.py SOLID_AFTER)
+    back_at: float = -math.inf
     held_in: bool = True
     reaches: bool = True  # the last way found gets to the goal
     # going straight at a close goal: from where and since when you haven't moved, no straight until then

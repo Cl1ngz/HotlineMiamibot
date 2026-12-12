@@ -118,6 +118,10 @@ def walk(plan, eyes, legs, now):
         # just arrived: remember where - until you move from here the game may be holding you still
         legs.arrived_at, legs.arrived_from = eyes.arrived_at, you
         legs.held_in = now - legs.walked_at > PAUSED
+    if now - legs.walked_at > PAUSED:
+        # back from a pause (a death, a cutscene): like a new start for SOLID_AFTER - after a restart on the same
+        # spot no "arrival" is seen (the logs: (33, 20) saved 2 s after a restart into the boss's cutscene)
+        legs.back_at = now
     legs.walked_at = now
     settled = (
         not legs.held_in
@@ -306,7 +310,7 @@ def walk(plan, eyes, legs, now):
         # that cell is blocked for a while - for long if we bumped into it before on this floor (not counted
         # right after you came: see SOLID_AFTER)
         spot = (eyes.scene, cell_of(point))
-        if now - legs.arrived_at > SOLID_AFTER:
+        if now - max(legs.arrived_at, legs.back_at) > SOLID_AFTER:
             legs.bumps[spot] = legs.bumps.get(spot, 0) + 1
         legs.learned[cell_of(point)] = now + (
             FORGET_AFTER if legs.bumps.get(spot, 0) <= 1 else SOLID_FOR
