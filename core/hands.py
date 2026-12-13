@@ -2,6 +2,9 @@
 # core/hands.py - the bot's hands: aims, clicks and presses keys by writing bytes to the game's memory
 # look_at() every frame, press/release_left/right(), key_down/up() - every chain starts at GAME
 import os
+import sys
+import threading
+import time
 
 import numpy as np
 
@@ -218,10 +221,40 @@ def find_button(mem):
     return guess, False
 
 
+# the game puts the crosshair back on the mouse every frame: a bot frame busy seeing and deciding (~10 ms) left
+# it there, a shot fired then flew at the mouse's spot (the logs: the look on the mouse every 3rd-4th frame
+# while the bot stood, a shotgun shell at a knife guy 24 away went past him - dead). So a thread of its own
+# writes the last spot look_at() got every AIM_EVERY - only AIM_FOR after that call: no look_at (no target, a
+# pause, a menu) = the mouse is the game's again
+AIM_EVERY = 0.001
+AIM_FOR = 0.1
+aim = {"xy": None, "at": -1.0}
+
+
 def look_at(mem, mem_rw, xy):
-    """Your character looks at xy (x, y). Call it every frame."""
+    """Your character looks at xy (x, y). Call it every frame - keep_aiming() holds it there meanwhile."""
     write_double(mem_rw, follow(mem, LOOK_X), xy[0])
     write_double(mem_rw, follow(mem, LOOK_Y), xy[1])
+    aim["xy"], aim["at"] = xy, time.monotonic()
+
+
+def keep_aiming(mem, mem_rw):
+    """The aiming thread's loop (see AIM_EVERY)."""
+    while True:
+        xy, at = aim["xy"], aim["at"]
+        if xy is not None and time.monotonic() - at < AIM_FOR:
+            try:
+                write_double(mem_rw, follow(mem, LOOK_X), xy[0])
+                write_double(mem_rw, follow(mem, LOOK_Y), xy[1])
+            except OSError:
+                pass  # the chain is being picked again - the main loop's look_at() tells
+        time.sleep(AIM_EVERY)
+
+
+def start_aiming(mem, mem_rw):
+    """Start the aiming thread (once). The main loop's python gives way to it more often than every 5 ms."""
+    sys.setswitchinterval(0.0005)
+    threading.Thread(target=keep_aiming, args=(mem, mem_rw), daemon=True).start()
 
 
 def press_left(mem, mem_rw):

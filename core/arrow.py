@@ -101,6 +101,9 @@ class ArrowWatch:
         self.seen_live = -math.inf  # when a live arrow was seen last
         self.xy = None  # the live arrow's middle
         self.tip = (0, 1)  # which way it points, (0, 1) = down
+        # {address: (when it bobbed last, middle, tip)} - every live arrow: a boss's floor shows one over each of
+        # his weapons (level 4: 4 shotguns), xy/tip above is only the last one that bobbed
+        self.live = {}
 
     def search_all(self):
         """All memory at once (~0.5 s), at the start: the bot has to know where the lists are before it walks -
@@ -129,7 +132,13 @@ class ArrowWatch:
                     self.xy = (x, y)
                     self.tip = (tx, ty)
                     self.seen_live = now
+                    self.live[address] = (now, (x, y), (tx, ty))
             self.last, self.last_at = found, now
+            self.live = {
+                address: arrow
+                for address, arrow in self.live.items()
+                if now - arrow[0] <= GONE_AFTER
+            }
         if now - self.seen_live > GONE_AFTER:
             self.xy = None
             # no live arrow in the known blocks: search the next pieces of memory for new ones
@@ -142,3 +151,10 @@ class ArrowWatch:
             return None
         # what it points at: BELOW further along the tip
         return self.xy[0] + self.tip[0] * BELOW, self.xy[1] + self.tip[1] * BELOW
+
+    def points(self):
+        """What every live arrow points at (update() gives one of them)."""
+        return [
+            (x + tx * BELOW, y + ty * BELOW)
+            for _, (x, y), (tx, ty) in self.live.values()
+        ]

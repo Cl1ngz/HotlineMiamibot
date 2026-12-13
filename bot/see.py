@@ -372,6 +372,7 @@ def see(eyes, now):
                 eyes.opened = {}
                 eyes.out_of_reach = []
                 eyes.arrow = None  # the last floor's arrow
+                eyes.arrows = []
             eyes.scene = scene
             # lines you can't see through, every door (real or fake - pushing tells, walk() does it),
             # cells you can't stand in (walls + sofas + glass + the doors we know never open here). Glass and
@@ -574,14 +575,16 @@ def see(eyes, now):
         if any(matches(shelf, card, *rule) for rule in game.bosses):
             eyes.boss_floor, eyes.boss_xy = eyes.scene, xy
     update_doors(eyes, now)
-    eyes.shooters, eyes.sitters = {}, {}
+    eyes.shooters, eyes.sitters, eyes.pictures = {}, {}, {}
     for card, xy in eyes.hidden.items():
+        picture = read_kind(shelf, card, 0, 0xA0)
         if read_kind(shelf, card, 0, 0x14) == SITTING:
             eyes.sitters[card] = xy
         elif read_kind(shelf, card, 0, 0x10) not in KNOCKED and enemy_gun(
-            read_kind(shelf, card, 0, 0xA0), game.names
+            picture, game.names
         ):
             eyes.shooters[card] = xy
+            eyes.pictures[card] = picture
     # the danger map: what each of them sees (again only when he stepped into another cell). At most
     # SIGHT_PER_FRAME of them a frame, the closest to you first - the others keep the old one a frame longer
     # (~2 ms each; ten of them walking about made 40 ms frames)
@@ -724,6 +727,14 @@ def see(eyes, now):
             for card, xy in eyes.hidden.items()
             if card in eyes.last_hidden
         }
+        eyes.heading = {
+            card: (
+                (xy[0] - eyes.last_hidden[card][0]) / (now - eyes.last_seen_at),
+                (xy[1] - eyes.last_hidden[card][1]) / (now - eyes.last_seen_at),
+            )
+            for card, xy in eyes.hidden.items()
+            if card in eyes.last_hidden
+        }
         eyes.last_spots, eyes.last_hidden = dict(eyes.spots), dict(eyes.hidden)
         eyes.last_you = eyes.you
         eyes.last_seen_at = now
@@ -745,10 +756,12 @@ def see(eyes, now):
     # the car ready (decide() goes to it first). Nothing else to go to: search harder - the bot only stands
     # meanwhile (the logs: 1 MB a frame, 2.8 s standing out of the building before the arrow to the dumpster).
     # A boss's floor: with them about too, it shows the weapon for him (decide.py MARKED_NEAR) - and after him the
-    # girl. Never with a target: those frames stay short, the arrow is kept (the logs: searched in the boss fight -
-    # the crosshair on him every other frame, on the mouse's spot between)
+    # girl. Never with a target in sight: those frames stay short, the arrow is kept (the logs: searched in the boss
+    # fight - the crosshair on him every other frame, on the mouse's spot between). A boss's floor with him behind
+    # the walls: searched (the logs: he was the target from the start, his cutscene too - no arrow seen, no weapon
+    # known, the bot ran from him with nothing)
     boss_here = eyes.boss_floor == eyes.scene
-    fight = eyes.target is not None
+    fight = eyes.target is not None and (not boss_here or eyes.target in eyes.spots)
     if fight or (not boss_here and (eyes.still or eyes.car is not None)):
         arrow = None
     else:
@@ -759,10 +772,12 @@ def see(eyes, now):
         arrow = game.watch.update(now, pieces)
     if arrow is not None:
         eyes.arrow, eyes.arrow_seen_at = arrow, now
+        eyes.arrows = game.watch.points()
     elif (eyes.still and not boss_here) or (
         not fight and now - eyes.arrow_seen_at > ARROW_KEEP
     ):
         eyes.arrow = None
+        eyes.arrows = []
     total = time.perf_counter() - clock
     if total > SLOW_SEE:
         took["the rest"] = total - sum(took.values())

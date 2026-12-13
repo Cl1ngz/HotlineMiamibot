@@ -173,6 +173,14 @@ DEATH_GAP = 0.5
 EXIT_RECENT = 3.0
 # a weapon showing up this close to where an enemy just dropped out (died / knocked down), this soon = his
 DROP_NEAR, DROP_TIME = 40, 1.5
+# the bot's way (bot/share.py path): told when its end moves, or its first PATH_AHEAD points change - not more often
+# than PATH_AGAIN for the same end; PATH_SHOWN points of it in the line
+PATH_AHEAD = 3
+PATH_AGAIN = 1.0
+PATH_SHOWN = 12
+# this many weapons came or went at once: a new floor or a restart - every weapon lying there is told (the logs:
+# the bot walked to a weapon by the boss's shotgun, which one it was - no way to tell)
+FLOOR_LIST = 4
 STUCK_FOR, STUCK_MOVE = (
     1.5,
     2,
@@ -414,6 +422,8 @@ pending = None  # (when, why) - a save waiting for its aftermath
 next_scan = next_map = next_beat = next_dead = 0
 last_sample = None  # --changes
 last_bot = ""  # the bot's last status, without its numbers
+last_path = [None, -math.inf]  # (its end, its first points), when told - see PATH_AHEAD
+last_learned = []  # the bumped cells last told
 bot_sees = set()  # the enemies the bot thinks see you (its sight model), this sample
 bot_map_time = 0  # the bot's last floor written (bot/share.py share_map)
 exit_changed = -math.inf  # when the stairs or the car last went on / off
@@ -560,6 +570,14 @@ try:
                                 events.append(
                                     f"enemy {card:#x} (+0xA0 {pic:#x}) dropped {weapon_name(frame)} at ({x},{y})"
                                 )
+                    if len(weapons ^ items["weapons"]) >= FLOOR_LIST:
+                        events.append(
+                            "weapons on the floor: "
+                            + ", ".join(
+                                f"{weapon_name(frame)} ({x},{y})"
+                                for x, y, frame in sorted(weapons)
+                            )
+                        )
                     if you is not None:
                         for x, y, frame in weapons ^ items["weapons"]:
                             if math.dist((x, y), you) < ITEM_NEAR:
@@ -662,6 +680,30 @@ try:
         if bot_kind != last_bot:
             events.append(f"bot: {bot_text}" if bot_text else "bot: not running")
             last_bot = bot_kind
+        # where the legs go and the cells they bumped into: an event when the way turns elsewhere (its end, or
+        # its next PATH_AHEAD points) - the logs: "TO THE CAR" 20 s the wrong way, no way to tell why
+        path = [tuple(round(v) for v in point) for point in bot.get("path") or []]
+        path_key = (path[-1], tuple(path[:PATH_AHEAD])) if path else None
+        if path_key != last_path[0] and (
+            path_key is None
+            or last_path[0] is None
+            or path_key[0] != last_path[0][0]
+            or now - last_path[1] > PATH_AGAIN
+        ):
+            if path:
+                shown = path[:: max(1, len(path) // PATH_SHOWN)] + [path[-1]]
+                events.append(
+                    f"bot way ({len(path)} points): "
+                    + " ".join(f"{x},{y}" for x, y in shown)
+                )
+            last_path[:] = [path_key, now]
+        learned = sorted(tuple(cell) for cell in bot.get("learned") or [])
+        if learned != last_learned:
+            events.append(
+                "bot bumped cells: "
+                + (" ".join(f"{x * 16},{y * 16}" for x, y in learned) or "none")
+            )
+            last_learned[:] = learned
 
         held, f9 = read_inputs()
         if f9 and not f9_before:

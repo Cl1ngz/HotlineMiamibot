@@ -62,6 +62,8 @@ class Eyes:
     opened: dict = field(default_factory=dict)
     shut: list | None = None
     arrow: tuple | None = None
+    # what every live arrow points at (core/arrow.py points) - a boss's floor shows one over each weapon for him
+    arrows: list = field(default_factory=list)
     # the floor a boss was seen on (core/enemies.py load_boss_rules): the red arrow shows his weapon there
     boss_floor: str = ""
     arrow_seen_at: float = (
@@ -123,6 +125,8 @@ class Eyes:
     coming: dict = field(default_factory=dict)
     # {card: px/s} how fast each one moves at all, any way (walking ~60, running at you ~120-190)
     running: dict = field(default_factory=dict)
+    # {card: (px/s, px/s)} which way each one walks (decide.py ahead_fire)
+    heading: dict = field(default_factory=dict)
     # the spots (and everyone's, behind walls too) and you a moment ago, and when - to see how they move
     last_spots: dict = field(default_factory=dict)
     last_hidden: dict = field(default_factory=dict)
@@ -133,6 +137,8 @@ class Eyes:
     # (walls and glass - sight_lines - and the shut doors) for numpy
     shooters: dict = field(default_factory=dict)
     sitters: dict = field(default_factory=dict)
+    # {card: his +0xA0 picture} of the shooters - which gun he holds (decide.py enemy_reach)
+    pictures: dict = field(default_factory=dict)
     sight: dict = field(default_factory=dict)
     fire: set = field(default_factory=set)
     crossfire: set = field(default_factory=set)  # the cells two or more of them see
@@ -221,6 +227,7 @@ class Legs:
     walked_at: float = -math.inf
     # when walk() ran again after a pause (walk.py SOLID_AFTER)
     back_at: float = -math.inf
+    back_from: tuple = (0, 0)  # ...and where you stood then
     held_in: bool = True
     reaches: bool = True  # the last way found gets to the goal
     # going straight at a close goal: from where and since when you haven't moved, no straight until then

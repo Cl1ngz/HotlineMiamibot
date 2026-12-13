@@ -98,6 +98,10 @@ def wall_lines(walls):
 LINE_PAST = 1
 THICK = 12
 SHORT = 24  # a box shorter than this both ways is a thing in the room, not a wall
+# ...an end with another wall piece this close past half the thickness (a corner: one lying, one standing) goes on
+# half the thickness further: the two middle lines end 3-4 apart there and a slanted look slips between them (the
+# logs, level 4: two M16 guys "seen" through the corner of the corridor's wall, the knife thrown into the wall)
+CORNER_NEAR = 1
 
 
 def box_lines(walls):
@@ -107,11 +111,29 @@ def box_lines(walls):
     a Gun 7 guy 42 away and a shotgun guy 70 away "behind a wall" in the same room - they shot the bot).
     """
     lines = []
+    pieces = [
+        box
+        for xy, box in walls
+        if abs(box[0] - xy[0]) < 1
+        and abs(box[1] - xy[1]) < 1
+        and max(box[2] - box[0], box[3] - box[1]) >= SHORT
+    ]
+
+    def past(end, half, box):
+        """How much further a line goes past this end: more at a corner (see CORNER_NEAR)."""
+        if any(
+            other != box and box_far(end, other) <= half + CORNER_NEAR
+            for other in pieces
+        ):
+            return half + LINE_PAST
+        return LINE_PAST
+
     for xy, (left, top, right, bottom) in walls:
         if abs(left - xy[0]) >= 1 or abs(top - xy[1]) >= 1:
             continue  # a sofa, a bed (see wall_pieces) - you see over it
         if max(right - left, bottom - top) < SHORT:
             continue  # a small box (a table, a stool) - no wall
+        box = (left, top, right, bottom)
         if right - left > THICK and bottom - top > THICK:
             lines += [
                 ((left, top), (right, top)),
@@ -121,10 +143,22 @@ def box_lines(walls):
             ]
         elif right - left >= bottom - top:  # lying (-)
             y = (top + bottom) / 2
-            lines.append(((left - LINE_PAST, y), (right + LINE_PAST, y)))
+            half = (bottom - top) / 2
+            lines.append(
+                (
+                    (left - past((left, y), half, box), y),
+                    (right + past((right, y), half, box), y),
+                )
+            )
         else:  # standing (|)
             x = (left + right) / 2
-            lines.append(((x, top - LINE_PAST), (x, bottom + LINE_PAST)))
+            half = (right - left) / 2
+            lines.append(
+                (
+                    (x, top - past((x, top), half, box)),
+                    (x, bottom + past((x, bottom), half, box)),
+                )
+            )
     return lines
 
 

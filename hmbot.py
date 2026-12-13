@@ -33,6 +33,7 @@ from core.hands import (
     look_at,
     release_left,
     release_right,
+    start_aiming,
 )
 from core.legs import hold
 
@@ -68,6 +69,7 @@ def pause(err, eyes, hands, legs, now):
         eyes.stairs = None
         eyes.car = None
         eyes.arrow = None
+        eyes.arrows = []
         # after a death you start with a new gun - the old one's ammo means nothing (the logs: a restart with
         # 6 shells, the ammo unread for a moment, the old 0 kept: "THROWING the empty gun" at the first enemy)
         eyes.ammo = None
@@ -108,6 +110,7 @@ slowest = 0  # the slowest loop in ms, printed at the end
 next_share = 0  # when to tell the radar again
 try:
     game.get_ready()
+    start_aiming(game.mem, game.mem_rw)
     while time.monotonic() < stop_at:
         now = time.monotonic()
         let_go(hands, now)

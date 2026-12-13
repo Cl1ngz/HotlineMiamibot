@@ -102,16 +102,17 @@ def cover(you, fire, blocked):
     return None
 
 
-def corner(xy, fire, blocked):
+def corner(xy, fire, blocked, shun=()):
     """Where to wait for the gunman at xy: the closest cell (by walking from HIM) no gunman sees - round the
-    corner of his room, by its door. None: they see everything within CORNER_STEPS cells of him.
+    corner of his room, by its door. None: they see everything within CORNER_STEPS cells of him. shun: cells
+    the way goes through but you don't stand in (right by a door: it swings open as you get there).
     """
     start = cell_of(xy)
     seen = {start}
     todo = deque([start])
     while todo and len(seen) < CORNER_STEPS:
         here = todo.popleft()
-        if here not in fire and here not in blocked:
+        if here not in fire and here not in blocked and here not in shun:
             return middle(here)
         for dx, dy in STEPS:
             nxt = (here[0] + dx, here[1] + dy)

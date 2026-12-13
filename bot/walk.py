@@ -41,6 +41,10 @@ SETTLE = 8
 # holds you here, any push is "a bump" (the logs: the boss's floor, (33, 21) saved during his cutscene - the only
 # way out of the stairs' corner, 9 deaths standing there)
 SOLID_AFTER = 6.0
+# ...unless you've walked this far from there since: a cutscene holds you on the spot, you walked = you're free
+# (the logs: level 4's boss, a sofa on the way from the stairs - 0.5 s pushing into it on every one of 4 tries,
+# never learned: each time it came 3 s after the restart)
+SOLID_WALKED = 2 * CELL
 # no way to the goal, and the cells learned solid this close round you cut it off: they're wrong (a cutscene's
 # "bumps", see SOLID_AFTER) - forgotten, out of solid.json too
 WALLED_IN = 40
@@ -121,7 +125,7 @@ def walk(plan, eyes, legs, now):
     if now - legs.walked_at > PAUSED:
         # back from a pause (a death, a cutscene): like a new start for SOLID_AFTER - after a restart on the same
         # spot no "arrival" is seen (the logs: (33, 20) saved 2 s after a restart into the boss's cutscene)
-        legs.back_at = now
+        legs.back_at, legs.back_from = now, you
     legs.walked_at = now
     settled = (
         not legs.held_in
@@ -194,10 +198,35 @@ def walk(plan, eyes, legs, now):
                     cell for cell, until in legs.learned.items() if until != math.inf
                 }
                 reaches = cell_of(legs.path[-1]) == cell_of(goal)
+                if not reaches and bumps:
+                    # cut off - because of the bumps? A bump may make you walk AROUND something, never cut the
+                    # goal off (a frozen game looks like a bump too, a door the game keeps shut for a while):
+                    # forget them. BEFORE the way through the furniture and the glass below - it keeps the bumps
+                    # (the logs: the exit door pushed before the girl was taken, learned; with her the way to the
+                    # car went out through the windows, 20 s bumping along them, never back to that door)
+                    free = find_path(
+                        you,
+                        goal,
+                        avoid | (set(legs.learned) - bumps),
+                        costly=fire,
+                        extra=FIRE_COST,
+                        area=eyes.area,
+                    )
+                    if cell_of(free[-1]) == cell_of(goal):
+                        legs.path = free
+                        reaches = True
+                        legs.learned = {
+                            cell: until
+                            for cell, until in legs.learned.items()
+                            if cell not in bumps
+                        }
+                        print(
+                            "\nthe bumps cut the goal off - forgot them, taking the way through"
+                        )
                 if not reaches or not eyes.still:
                     # no way past every box of the walls' layer and the glass: past the wall pieces only then -
-                    # through the furniture and the "glass", a solid one teaches itself by a bump. Tried BEFORE
-                    # forgetting the bumps. Nobody left: tried with a way too - a much shorter one wins (the logs:
+                    # through the furniture and the "glass", a solid one teaches itself by a bump. Nobody left:
+                    # tried with a way too - a much shorter one wins (the logs:
                     # the road's lines read as glass, the way to the car went round the floor's corner, 3 times
                     # the bot vanished there for 4 s)
                     soft = find_path(
@@ -217,27 +246,6 @@ def walk(plan, eyes, legs, now):
                         )
                     ):
                         legs.path = soft
-                    elif not reaches and bumps:
-                        # cut off even so - because of the bumps? A bump may make you walk AROUND something,
-                        # never cut the goal off (a frozen game looks like a bump too): forget them
-                        free = find_path(
-                            you,
-                            goal,
-                            avoid | (set(legs.learned) - bumps),
-                            costly=fire,
-                            extra=FIRE_COST,
-                            area=eyes.area,
-                        )
-                        if cell_of(free[-1]) == cell_of(goal):
-                            legs.path = free
-                            legs.learned = {
-                                cell: until
-                                for cell, until in legs.learned.items()
-                                if cell not in bumps
-                            }
-                            print(
-                                "\nthe bumps cut the goal off - forgot them, taking the way through"
-                            )
                 if cell_of(legs.path[-1]) != cell_of(goal):
                     # still cut off: by cells learned solid right round you? (see WALLED_IN)
                     near = {
@@ -310,7 +318,11 @@ def walk(plan, eyes, legs, now):
         # that cell is blocked for a while - for long if we bumped into it before on this floor (not counted
         # right after you came: see SOLID_AFTER)
         spot = (eyes.scene, cell_of(point))
-        if now - max(legs.arrived_at, legs.back_at) > SOLID_AFTER:
+        walked_off = (
+            math.dist(you, legs.back_from) > SOLID_WALKED
+            and math.dist(you, legs.arrived_from) > SOLID_WALKED
+        )
+        if now - max(legs.arrived_at, legs.back_at) > SOLID_AFTER or walked_off:
             legs.bumps[spot] = legs.bumps.get(spot, 0) + 1
         legs.learned[cell_of(point)] = now + (
             FORGET_AFTER if legs.bumps.get(spot, 0) <= 1 else SOLID_FOR

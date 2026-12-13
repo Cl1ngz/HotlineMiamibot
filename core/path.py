@@ -3,6 +3,7 @@
 # blocked_cells(boxes) -> cells you can't stand in, find_path(start, goal, blocked) -> points to walk through
 import heapq
 import math
+from collections import deque
 
 CELL = 16  # one cell is 16x16, half a wall piece
 # cells moved by half a cell, so a doorway's middle is a cell's middle and the way goes through the middle
@@ -19,6 +20,7 @@ AREA_MARGIN = 3
 # cell's (the logs: the metro's street - the way to the car went round the floor's left edge at x = 0, bumps
 # all the way). Only when the walls are inside the room themselves
 ROOM_EDGE = 1
+FLOOD_BOX = 40  # cost_map with no floor box: this many cells round the start each way
 
 
 def cell_of(xy):
@@ -145,6 +147,88 @@ def find_path(start, goal, blocked, max_cells=MAX_CELLS, costly=(), extra=0, are
 
     path.reverse()
     return path
+
+
+def steps_map(start, blocked, most, area=None):
+    """{cell: steps} - the steps (CELL each, the moves find_path makes) from start to every free cell at most
+    `most` away: one flood for many goals (decide.py: who of two gets to which weapon first). start: a point,
+    or a list of them (the steps to the closest one)."""
+    steps = {}
+    for point in start if isinstance(start, list) else [start]:
+        start_cell = cell_of(point)
+        if start_cell in blocked:
+            # by a wall: from the free cell next to it (see find_path)
+            around = [(start_cell[0] + dx, start_cell[1] + dy) for dx, dy in STEPS]
+            free = [cell for cell in around if cell not in blocked]
+            if free:
+                start_cell = min(free, key=lambda c: math.dist(middle(c), point))
+        steps[start_cell] = 0
+    todo = deque(steps)
+    while todo:
+        here = todo.popleft()
+        if steps[here] >= most:
+            continue
+        for dx, dy in STEPS:
+            nxt = (here[0] + dx, here[1] + dy)
+            if nxt in steps or nxt in blocked:
+                continue
+            if area is not None and not (
+                area[0] <= nxt[0] <= area[2] and area[1] <= nxt[1] <= area[3]
+            ):
+                continue  # outside the floor
+            steps[nxt] = steps[here] + 1
+            todo.append(nxt)
+    return steps
+
+
+def cost_map(start, blocked, costly, extra, most, area=None):
+    """{cell: cost} from start to every free cell up to `most`: a step costs 1, into a costly cell 1 + extra
+    (the gunmen's sight - like find_path's way). One flood for all the enemies to choose from (decide.py)."""
+    start_cell = cell_of(start)
+    if start_cell in blocked:
+        around = [(start_cell[0] + dx, start_cell[1] + dy) for dx, dy in STEPS]
+        free = [cell for cell in around if cell not in blocked]
+        if free:
+            start_cell = min(free, key=lambda c: math.dist(middle(c), start))
+    if area is None:
+        # no floor box known yet: not the whole plane - FLOOD_BOX cells round you
+        area = (
+            start_cell[0] - FLOOD_BOX,
+            start_cell[1] - FLOOD_BOX,
+            start_cell[0] + FLOOD_BOX,
+            start_cell[1] + FLOOD_BOX,
+        )
+    costs = {start_cell: 0}
+    todo = [(0, start_cell)]
+    while todo:
+        cost, here = heapq.heappop(todo)
+        if cost > costs[here] or cost >= most:
+            continue
+        for dx, dy in STEPS:
+            nxt = (here[0] + dx, here[1] + dy)
+            if nxt in blocked:
+                continue
+            if not (area[0] <= nxt[0] <= area[2] and area[1] <= nxt[1] <= area[3]):
+                continue
+            step = cost + 1 + (extra if nxt in costly else 0)
+            if step < costs.get(nxt, math.inf):
+                costs[nxt] = step
+                heapq.heappush(todo, (step, nxt))
+    return costs
+
+
+def steps_to(steps, xy):
+    """Steps to xy in a steps_map, or None: its cell, or a free one next to it (a weapon by a wall lies in a
+    blocked cell)."""
+    cell = cell_of(xy)
+    if cell in steps:
+        return steps[cell]
+    near = [
+        steps[(cell[0] + dx, cell[1] + dy)]
+        for dx, dy in STEPS
+        if (cell[0] + dx, cell[1] + dy) in steps
+    ]
+    return min(near) + 1 if near else None
 
 
 def walk_steps(start, xy, blocked, most):
