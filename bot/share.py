@@ -32,16 +32,27 @@ def share(plan, eyes, legs):
         "learned": sorted(eyes.learned),
         # the danger map: the cells a gunman sees (16 x 16, core/path.py)
         "fire": list(eyes.fire),
-        # a boss's floor: the kinds of weapon the arrows showed (decide.py marked_frames), the doors someone went
-        # through (see.py DOOR_SWING) - the logs couldn't tell why the bot went at the boss with an M16
+        # a boss's floor: the kinds of weapon the arrows showed (decide.py marked_frames) - the logs couldn't tell
+        # why the bot went at the boss with an M16. The doors it takes for open: the plank turned (see.py
+        # LEAF_OPEN), else someone went through (see.py DOOR_SWING)
         "marks": sorted(marked_here(eyes.scene)),
-        "crossed": sorted([round(v) for v in box] for box in eyes.crossed),
+        "crossed": sorted([round(v) for v in box] for box in open_doors(eyes)),
     }
     with open(NOW_FILE + ".tmp", "w") as f:
         json.dump(data, f)
     os.replace(
         NOW_FILE + ".tmp", NOW_FILE
     )  # the swap is instant: the radar sees the old file or the new one
+
+
+def open_doors(eyes):
+    """The doors the bot takes for open (see.py update_doors)."""
+    from .see import LEAF_OPEN, turned
+
+    read = {
+        box for box, angle in eyes.door_angles.items() if turned(angle) >= LEAF_OPEN
+    }
+    return read | {box for box in eyes.crossed if box not in eyes.door_angles}
 
 
 def marked_here(scene):

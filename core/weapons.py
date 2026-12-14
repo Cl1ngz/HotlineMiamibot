@@ -4,6 +4,7 @@
 import json
 import math
 
+from .enemies import is_ghost
 from .memory import X_OFF, Y_OFF, read_bytes, read_double, read_kind, read_u32
 from .walls import can_see
 
@@ -37,17 +38,46 @@ def load_names():
         return {}
 
 
+def is_weapon(mem, card):
+    """The weapon signature: layer FLOOR, picture MARK and WEAPON at +0x10 (OSError: not readable)."""
+    return (
+        read_kind(mem, card, 0, 0x14) == FLOOR
+        and read_kind(mem, card, 1, 0x10) == MARK
+        and read_kind(mem, card, 0, 0x10) == WEAPON
+    )
+
+
+def is_goal(mem, card):
+    """The goal signature: layer FLOOR and picture GOAL (OSError: not readable)."""
+    return (
+        read_kind(mem, card, 0, 0x14) == FLOOR and read_kind(mem, card, 1, 0x10) == GOAL
+    )
+
+
+def item_cards(mem, cards):
+    """The cards among cards that hold a weapon or a goal lying on the floor - to follow them (see bot/see.py
+    far_items). Not a freed one (core/enemies.py is_ghost): it keeps its numbers - a weapon taken long ago."""
+    found = []
+    for card in cards:
+        try:
+            # (most cards aren't on the floor: one read for them)
+            if read_kind(mem, card, 0, 0x14) != FLOOR:
+                continue
+            if (is_weapon(mem, card) or is_goal(mem, card)) and not is_ghost(
+                card, read_u32(mem, card)
+            ):
+                found.append(card)
+        except OSError:
+            continue
+    return found
+
+
 def find_weapons(mem, cards):
     """[(x, y, frame), ...] for every weapon lying on the floor."""
     found = []
     for card in cards:
         try:
-            # the weapon signature: layer FLOOR, picture MARK and WEAPON at +0x10
-            if (
-                read_kind(mem, card, 0, 0x14) == FLOOR
-                and read_kind(mem, card, 1, 0x10) == MARK
-                and read_kind(mem, card, 0, 0x10) == WEAPON
-            ):
+            if is_weapon(mem, card):
                 x = read_double(mem, card + X_OFF)
                 y = read_double(mem, card + Y_OFF)
                 frame = read_double(mem, card + FRAME)
@@ -62,11 +92,7 @@ def find_goals(mem, cards):
     found = []
     for card in cards:
         try:
-            # the goal signature: layer FLOOR and picture GOAL
-            if (
-                read_kind(mem, card, 0, 0x14) == FLOOR
-                and read_kind(mem, card, 1, 0x10) == GOAL
-            ):
+            if is_goal(mem, card):
                 x = read_double(mem, card + X_OFF)
                 y = read_double(mem, card + Y_OFF)
                 found.append((x, y))

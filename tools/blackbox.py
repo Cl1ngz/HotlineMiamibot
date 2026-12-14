@@ -77,7 +77,14 @@ from core.walls import (
     wall_pieces,
     window_boxes,
 )
-from core.weapons import find_goals, find_weapons, held_gun, load_names, read_ammo
+from core.weapons import (
+    find_goals,
+    find_weapons,
+    held_gun,
+    item_cards,
+    load_names,
+    read_ammo,
+)
 
 SECTIONS = ("you", "inputs", "enemies", "items", "map", "near")
 TRIGGERS = ("death", "stuck", "key", "floor")
@@ -435,6 +442,7 @@ next_scan = next_map = next_beat = next_dead = 0
 last_sample = None  # --changes
 last_bot = ""  # the bot's last status, without its numbers
 far_cards = set()  # enemies found past the usual shelf (see WIDE)
+far_items = []  # weapons and goals found there (see bot/see.py far_items)
 next_wide = 0
 last_path = [None, -math.inf]  # (its end, its first points), when told - see PATH_AHEAD
 last_learned = []  # the bumped cells last told
@@ -481,11 +489,13 @@ try:
                 # WIDE_KNOWN_EVERY): looked for every WIDE_EVERY, then followed
                 if now >= next_wide:
                     next_wide = now + WIDE_EVERY
+                    wide_cards = shelf_cards(mem, records, WIDE)
                     far_cards.update(
-                        c
-                        for c in shelf_cards(mem, records, WIDE)
-                        if any(matches(mem, c, *r) for r in rules)
+                        c for c in wide_cards if any(matches(mem, c, *r) for r in rules)
                     )
+                    far_items[:] = item_cards(mem, wide_cards)
+                else:
+                    far_items[:] = item_cards(mem, far_items)
                 far_cards.difference_update(
                     [
                         c
@@ -583,7 +593,11 @@ try:
                             if car
                             else "the car is not ready"
                         )
-                    goals = {(round(x), round(y)) for x, y in find_goals(mem, shelf)}
+                    # (with the ones past the usual shelf - see far_items)
+                    item_shelf = list(dict.fromkeys(list(shelf) + far_items))
+                    goals = {
+                        (round(x), round(y)) for x, y in find_goals(mem, item_shelf)
+                    }
                     events += [
                         f"a goal appeared at {spot(g)}" for g in goals - items["goals"]
                     ]
@@ -593,7 +607,7 @@ try:
                     ]
                     weapons = {
                         (round(x), round(y), frame)
-                        for x, y, frame in find_weapons(mem, shelf)
+                        for x, y, frame in find_weapons(mem, item_shelf)
                     }
                     # a new weapon where an enemy just dropped out = his: which picture holds which weapon
                     dropped_out[:] = [d for d in dropped_out if now - d[0] < DROP_TIME]

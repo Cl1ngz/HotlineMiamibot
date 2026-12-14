@@ -184,7 +184,9 @@ RUNNER_ROOM = 100
 # a goal (the briefcase) gone from this close to you: you took it - the arrow over its spot stays a while, it's
 # nothing to use (the logs: 2.3 s swinging the briefcase at it). The same where empty hands took a weapon
 TAKEN_NEAR = 40
-# a car standing off the room (x or y under this): walk to the room's edge under it, from this close at it
+# a car standing off the room (x or y under this): walk to the room's edge under it - from as close to the car as
+# that spot (and this much more) at it. Not "this close to the spot": past it, at the car, you're further from it
+# (the logs: the car 44 away, 15 s left-right-left at the room's edge with the girl)
 CAR_EDGE = 8
 CAR_NEAR = 16
 SAME_GOAL = 4
@@ -224,6 +226,10 @@ lure_tries = {}
 hunt_cache = (None, {})
 # (floor, xy, when) of the arrows we tapped ARROW_TRIES times for nothing - left until you come to a floor again
 left_arrows = []
+# where you took a weapon (scene, xy, when): an arrow there points at it a moment more - not at what lies by it
+# (the logs: the Double Barrel taken, a golf club 12 from it "marked" - the bot ran for it with the boss down,
+# walked at him with it, dead)
+took_weapons = []
 # the one running at you behind a wall we stand for, and since when
 meeting = None
 meeting_since = 0.0
@@ -485,6 +491,14 @@ def decide(eyes, hands, now):
     if last_hand in EMPTY_HANDS and eyes.hand not in EMPTY_HANDS:
         # empty hands just took a weapon - it lay where you stand (not a swing: that's from a weapon in hand)
         left_arrows.append((eyes.scene, you, now))
+    took_weapons[:] = [took for took in took_weapons if took[2] > eyes.arrived_at]
+    taken = held_frame(eyes.hand)
+    if (
+        taken is not None
+        and taken != held_frame(last_hand)
+        and (last_hand in EMPTY_HANDS or held_frame(last_hand) is not None)
+    ):
+        took_weapons.append((eyes.scene, you, now))
     if eyes.hand != last_hand or eyes.restarted_at != last_restart:
         # another weapon in hand: its own clicks count. After a restart too: the same kind, a new one (the logs:
         # an M16 clicked empty, the restart's full one taken for empty - swapped for a bat)
@@ -575,6 +589,13 @@ def decide(eyes, hands, now):
         # marked (the logs: a pipe 40 from the arrow over a shotgun taken for marked too - the bot walked to the
         # pipe, the boss came)
         for xy in eyes.arrows or ([eyes.arrow] if eyes.arrow is not None else []):
+            if any(
+                floor == eyes.scene
+                and when > eyes.arrived_at
+                and math.dist(xy, spot) < MARKED_NEAR
+                for floor, spot, when in took_weapons
+            ):
+                continue
             under = sorted(eyes.floor_weapons, key=lambda w: math.dist(w[:2], xy))
             if (
                 under
@@ -1235,10 +1256,10 @@ def decide(eyes, hands, now):
         after_fight
         and now - eyes.cleared_at < RISE_WAIT
         and eyes.fell_at is not None
-        and (eyes.gun or eyes.hand in EMPTY_HANDS)
+        and (eyes.gun or held_frame(eyes.hand) not in marks)
     ):
-        # an empty gun, nothing in hand: a weapon for him while he lies (see RISE_WAIT) - not one by him. A
-        # weapon for him in hand that isn't a gun: SPACE on him (below)
+        # an empty gun, nothing that hurts him in hand: a weapon for him while he lies (see RISE_WAIT) - not one
+        # by him. A weapon for him in hand that isn't a gun: SPACE on him (below)
         lying = [
             xy
             for xy in weapons_for_him(eyes, marks, fresh_arrows)
@@ -1279,8 +1300,9 @@ def decide(eyes, hands, now):
         # outside of the top edge, the bot pushed into the edge 40 px short and threw up
         x, y = eyes.car
         under = (max(x, CAR_EDGE), max(y, CAR_EDGE))
+        at_car = math.dist(eyes.car, you) < math.dist(eyes.car, under) + CAR_NEAR
         return Plan(
-            goal=eyes.car if math.dist(under, you) < CAR_NEAR else under,
+            goal=eyes.car if at_car else under,
             close_enough=0,
             text=f"TO THE CAR {math.dist(eyes.car, you):3.0f} away",
         )

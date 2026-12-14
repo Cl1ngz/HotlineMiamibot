@@ -64,6 +64,12 @@ class Eyes:
     # the doors someone went through (open till the floor starts again), {box: when someone pushed it last}
     crossed: set = field(default_factory=set)
     pushed: dict = field(default_factory=dict)
+    # {box: [card, ...]} of the doors; {box: (hinge, end)} their planks as they stand, {box: angle} (see.py
+    # update_doors - the doors whose card can't be read: guessed by the above); the planks as lines, to the pixel
+    door_cards: dict = field(default_factory=dict)
+    leaves: dict = field(default_factory=dict)
+    door_angles: dict = field(default_factory=dict)
+    planks: list | None = None
     # the spots you came in at (a floor's start - see.py START_NEAR)
     starts: list = field(default_factory=list)
     arrow: tuple | None = None

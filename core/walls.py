@@ -3,7 +3,7 @@
 import math
 import struct
 
-from .enemies import shelf_cards
+from .enemies import is_ghost, shelf_cards
 from .memory import X_OFF, Y_OFF, read_bytes, read_double, read_kind, read_u32
 
 # wall pieces are 32 long, the next piece sits 32 further
@@ -29,6 +29,12 @@ WINDOWS = (0x1B, 0x7E)
 # other levels' glass has other pictures (level 3's yellow walls: the bot hid from gunmen behind them as if they
 # were doors) - but every pane so far is 8 thick, every door 4: a plank this thick is glass, whatever its picture
 GLASS_THIN = (6, 12)
+# a door's card +0x78: the angle its plank is turned from where it lies shut (degrees, counter-clockwise on the
+# screen - the game's way), 0 shut (helpers_for_me/door_angle: shut 0, walked through 132, back 11). The card
+# sits at the hinge. Its box never changes - this does
+DOOR_ANGLE = 0x78
+# the card this close to an end of its box (the hinge) - else no telling where the plank goes
+HINGE_NEAR = 4
 
 
 def real_walls(mem, records, cards=None):
@@ -248,7 +254,7 @@ def pane_lines(boxes):
     a row overlap - a look through the point where they meet would go between them). For the gunmen: they don't
     see you through glass or a shut door, you do (see.py keeps these out of eyes.lines).
     A door's box stays where the shut door is, also when it's open (the logs: never changed while the bot went
-    through doors) - see.py tells an open one by who went through it."""
+    through doors) - see.py takes its plank (door_leaf), or guesses by who went through it."""
     lines = []
     for left, top, right, bottom in boxes:
         if right - left >= bottom - top:  # lying (-)
@@ -277,6 +283,73 @@ def plank_boxes(mem, cards, glass):
         if wanted:
             boxes.add(box)  # a set: the table and the shelf can both have the same door
     return sorted(boxes)
+
+
+def door_cards(mem, cards):
+    """{box: [card, ...]} of every door (see plank_boxes) - the cards that turn its plank (door_leaf). Not a freed
+    one (core/enemies.py is_ghost): it keeps its last angle."""
+    found = {}
+    for card in cards:
+        try:
+            if read_kind(mem, card, 0, 0x14) == WALL:
+                continue
+            if is_ghost(card, read_u32(mem, card)):
+                continue
+            xy = (read_double(mem, card + X_OFF), read_double(mem, card + Y_OFF))
+            box = read_box(mem, card, xy)
+            window = read_kind(mem, card, 1, 0x10) in WINDOWS or looks_like_glass(box)
+        except OSError:
+            continue
+        if not window and looks_like_door(box) and card not in found.get(box, []):
+            found.setdefault(box, []).append(card)
+    return found
+
+
+def door_leaf(mem, card, box):
+    """The door's plank as it stands now: (hinge, far end) - from the hinge (the card's place) the way it
+    lies shut (to the box's other end), turned by DOOR_ANGLE. OSError: unreadable, or no hinge."""
+    x, y = read_double(mem, card + X_OFF), read_double(mem, card + Y_OFF)
+    angle = read_double(mem, card + DOOR_ANGLE)
+    if not (math.isfinite(angle) and abs(angle) <= 720):
+        raise OSError("no door angle")
+    middle = ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+    length = max(box[2] - box[0], box[3] - box[1])
+    half = math.dist((x, y), middle)
+    if abs(half - length / 2) > HINGE_NEAR:
+        raise OSError("the door's card isn't at an end of its box")
+    # shut: along the box from the hinge. Turned on the screen (y down) counter-clockwise by the angle
+    along_x, along_y = (middle[0] - x) / half, (middle[1] - y) / half
+    turn = math.radians(angle)
+    leaf_x = along_x * math.cos(turn) + along_y * math.sin(turn)
+    leaf_y = -along_x * math.sin(turn) + along_y * math.cos(turn)
+    return (x, y), (x + leaf_x * length, y + leaf_y * length)
+
+
+def leaf_near(a, b, leaf, width):
+    """Does the straight line from a to b pass within width of the door's plank (hinge, end)?"""
+    return lines_apart(a, b, leaf[0], leaf[1]) < width
+
+
+def lines_apart(a, b, c, d):
+    """The shortest distance between the straight lines a-b and c-d (0: they cross)."""
+    if crosses(a, b, c, d):
+        return 0.0
+    return min(
+        point_to_line(a, c, d),
+        point_to_line(b, c, d),
+        point_to_line(c, a, b),
+        point_to_line(d, a, b),
+    )
+
+
+def point_to_line(p, a, b):
+    """How far the point p is from the straight line a-b."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    size = dx * dx + dy * dy
+    if size == 0:
+        return math.dist(p, a)
+    share = max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / size))
+    return math.dist(p, (a[0] + share * dx, a[1] + share * dy))
 
 
 def looks_like_glass(box):

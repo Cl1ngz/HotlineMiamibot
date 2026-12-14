@@ -13,13 +13,18 @@ from core.scenes import line_key, save_doors, save_see, scene_id
 from core.shelf import Shelf
 from core.stairs import find_car, find_stairs
 from core.walls import (
+    DOOR_ANGLE,
     WALL,
     box_cards,
     box_far,
     box_lines,
     crosses_box,
     door_boxes,
+    door_cards,
+    door_leaf,
+    leaf_near,
     pane_lines,
+    point_to_line,
     real_walls,
     set_in_walls,
     shot_boxes,
@@ -33,6 +38,7 @@ from core.weapons import (
     gun_frame,
     gun_range,
     held_gun,
+    item_cards,
     low_ammo,
     pictures,
     read_ammo,
@@ -83,6 +89,11 @@ DOOR_OPEN_FOR = 2.0
 # M16 shot at one without a gun waits (see door_shot)
 DOOR_SWING = 0.5
 THROUGH_STEP = 48  # a step longer than this isn't a walk through a door
+# ...all that only for a door whose plank can't be read: the plank as it stands (core/walls.py door_leaf) - a
+# look, a shot that passes this close to it hits it (half the plank's 4). Open: turned this far from shut (for
+# the blackbox, bot/share.py)
+LEAF_HALF = 2
+LEAF_OPEN = 15
 STEP = 0.5  # you moved more than this since the last frame (an enemy: since the last look, every 0.1 s)
 # a spread gun's shot at someone by a door hits the door (the logs: 8 shotgun shells into doors, the plan
 # "THROUGH THE DOOR" a moment before or after): its box this much bigger (just past its end the shot hits the
@@ -156,6 +167,11 @@ WIDE_KNOWN_EVERY = 1.0
 # memory pieces (1 MB each) the arrow search looks through a frame when there's nothing else to do
 ARROW_HURRY = 4
 wide_at = {"enemies": 0.0, "car": 0.0}
+# the last WIDE look's cards and when; the weapons and goals found in it, from which look: the weapons past the
+# usual shelf are followed between the looks (the logs, level 3 after a game restart: an M16 and two more guns
+# 110 away never seen, the bot hid from the gunmen 57 s with a knife, went for the ones it knew - by them)
+wide_seen = {"cards": [], "at": -math.inf}
+far_items = {"cards": [], "at": -math.inf}
 # how many "glass" lay in the open last time (printed when it changes)
 loose = {"count": 0}
 
@@ -236,6 +252,12 @@ def door_shot(eyes, now):
     gunman = eyes.target in eyes.shooters
     spread = gun_range(eyes.hand, game.names, math.inf) < math.inf
     fake = game.fake_doors.get(eyes.scene, [])
+    # the doors whose plank is read: does the shot pass by it (a spread gun's shell by DOOR_EDGE too - not from
+    # right by it: every line from you would)
+    for leaf in eyes.leaves.values():
+        grow = DOOR_EDGE if spread and point_to_line(eyes.you, *leaf) > DOOR_EDGE else 0
+        if leaf_near(eyes.you, xy, leaf, LEAF_HALF + grow):
+            return True
     if not spread and not gunman:
         # an M16 at one without a gun: the door itself (an open one swings back: 9 bullets into it at a golf guy
         # coming through, the logs). decide() waits for him away from the door - he comes out into the shot.
@@ -245,6 +267,7 @@ def door_shot(eyes, now):
             crosses_box(eyes.you, xy, box)
             for box in eyes.doors
             if list(box) not in fake
+            and box not in eyes.leaves
             and (
                 box not in eyes.crossed
                 or now - eyes.pushed.get(box, -math.inf) < DOOR_SWING
@@ -254,7 +277,7 @@ def door_shot(eyes, now):
     doors = [
         box
         for box in (eyes.doors if not gunman else eyes.shut) or []
-        if list(box) not in fake
+        if list(box) not in fake and box not in eyes.leaves
     ]
     for box in doors:
         # (you right by it: its own box - grown, every line from you would cross it)
@@ -342,7 +365,7 @@ def went_through(a, b, box):
     return ends[0] <= at <= ends[1]
 
 
-def update_doors(eyes, now):
+def update_doors(eyes, now, shelf):
     """Which doors are shut now (eyes.shut) and the lines the gunmen can't see through (eyes.line_rows)."""
     # the doors: shut ones hide you from the gunmen (the logs: 17 s hiding from a Gun 7 guy behind a shut door).
     # Open: someone walked into it less than DOOR_OPEN_FOR ago (the logs: a Gun 7 guy came out through a door, the
@@ -362,6 +385,22 @@ def update_doors(eyes, now):
             save_doors(game.fake_doors)
             eyes.next_walls = 0  # the cells you can't stand in, again
             print(f"\nTHE DOOR at {tuple(box)} isn't fake - someone went through it")
+    # the planks as they stand now (core/walls.py door_leaf): those doors need no guessing below. A door with
+    # two cards (the table and the shelf): the one turned furthest from shut
+    eyes.leaves, eyes.door_angles = {}, {}
+    for box, cards in eyes.door_cards.items():
+        if list(box) in fake:
+            continue
+        for card in cards:
+            try:
+                leaf = door_leaf(shelf, card, box)
+                angle = read_double(shelf, card + DOOR_ANGLE)
+            except OSError:
+                continue
+            if box not in eyes.door_angles or turned(angle) > turned(
+                eyes.door_angles[box]
+            ):
+                eyes.leaves[box], eyes.door_angles[box] = leaf, angle
     walking = [eyes.you] if eyes.you_moved else []
     walking += [
         xy
@@ -386,13 +425,26 @@ def update_doors(eyes, now):
     shut = [
         box
         for box in eyes.doors
-        if box not in eyes.crossed and eyes.opened.get(box, 0) <= now
+        if box not in eyes.leaves
+        and box not in eyes.crossed
+        and eyes.opened.get(box, 0) <= now
     ]
-    if shut != eyes.shut:
-        eyes.shut = shut
-        eyes.line_rows = line_rows(eyes.sight_lines + pane_lines(shut))
+    # (to the pixel: a plank that barely moved needs no new lines)
+    planks = sorted(
+        ((round(a[0]), round(a[1])), (round(b[0]), round(b[1])))
+        for a, b in eyes.leaves.values()
+    )
+    if shut != eyes.shut or planks != eyes.planks:
+        eyes.shut, eyes.planks = shut, planks
+        eyes.line_rows = line_rows(eyes.sight_lines + pane_lines(shut) + planks)
         # what the gunmen see, again - the closest ones first, SIGHT_PER_FRAME a frame (old[0] None = out of date)
         eyes.sight = {card: (None, cells) for card, (cell, cells) in eyes.sight.items()}
+
+
+def turned(angle):
+    """How far a door's plank is turned from shut, 0-180 degrees, whichever way."""
+    angle %= 360
+    return min(angle, 360 - angle)
 
 
 def see(eyes, now):
@@ -409,6 +461,8 @@ def see(eyes, now):
         if wide:
             wide_at["enemies"] = now + (WIDE_KNOWN_EVERY if eyes.still else WIDE_EVERY)
         scan_cards = shelf_cards(shelf, shelf.records, WIDE) if wide else shelf.cards
+        if wide:
+            wide_seen.update(cards=scan_cards, at=now)
         found = {r for r in scan_cards if is_enemy(shelf, r, game.rules)}
         # the ones we already follow stay, even when they're outside the usual shelf
         eyes.enemies = found | {r for r in eyes.still if is_enemy(shelf, r, game.rules)}
@@ -456,6 +510,7 @@ def see(eyes, now):
             eyes.shot_boxes = shot_boxes(walls)
             eyes.area = area_of([xy for xy, box in walls])  # the box the ways stay in
             eyes.doors = door_boxes(shelf, eyes.box_cards)
+            eyes.door_cards = door_cards(shelf, eyes.box_cards)
             # glass only where it's set in a wall: the white lines on the metro street have a pane's shape but
             # lie in the open - as glass they cut the street, the way to the car went round into a wall (the logs)
             pieces = set(wall_pieces(walls))
@@ -534,14 +589,19 @@ def see(eyes, now):
         wide = not eyes.still and (now >= wide_at["car"] or car_soon)
         if wide:
             wide_at["car"] = now + WIDE_EVERY
-        car = find_car(
-            shelf, records, shelf_cards(shelf, records, WIDE) if wide else shelf.cards
-        )
+            wide_seen.update(cards=shelf_cards(shelf, records, WIDE), at=now)
+        car = find_car(shelf, records, wide_seen["cards"] if wide else shelf.cards)
         # one past the usual shelf stays known between the WIDE looks (pause() forgets it)
         if car is not None or wide or eyes.still:
             eyes.car = car
-        sort_weapons(eyes, find_weapons(shelf, shelf.cards), now)
-        eyes.goals = find_goals(shelf, shelf.cards)
+        # the weapons and goals past the usual shelf too (see far_items) - between the looks the ones still lying
+        if wide_seen["at"] > far_items["at"]:
+            far_items.update(cards=item_cards(shelf, wide_seen["cards"]), at=now)
+        else:
+            far_items["cards"] = item_cards(shelf, far_items["cards"])
+        cards = list(dict.fromkeys(shelf.cards + far_items["cards"]))
+        sort_weapons(eyes, find_weapons(shelf, cards), now)
+        eyes.goals = find_goals(shelf, cards)
         # the next look half a scan after the enemies' (now + SCAN_EVERY lands in the same frame as theirs)
         eyes.next_items = eyes.next_scan - SCAN_EVERY / 2
         if eyes.next_items <= now:
@@ -675,7 +735,7 @@ def see(eyes, now):
     for card, xy in eyes.hidden.items():
         if any(matches(shelf, card, *rule) for rule in game.bosses):
             eyes.boss_floor, eyes.boss_xy, eyes.boss_card = eyes.scene, xy, card
-    update_doors(eyes, now)
+    update_doors(eyes, now, shelf)
     eyes.shooters, eyes.sitters, eyes.pictures = {}, {}, {}
     for card, xy in eyes.hidden.items():
         picture = read_kind(shelf, card, 0, 0xA0)
@@ -771,8 +831,13 @@ def see(eyes, now):
     )
     eyes.exec_ok = eyes.lying and exec_ok(eyes, shelf)
     # a real door between you and the target (the fake ones are walls already)
+    # (a door whose plank is read: the plank itself between you)
     eyes.behind_door = eyes.target is not None and any(
-        crosses_box(eyes.you, eyes.spots[eyes.target], box)
+        (
+            leaf_near(eyes.you, eyes.spots[eyes.target], eyes.leaves[box], LEAF_HALF)
+            if box in eyes.leaves
+            else crosses_box(eyes.you, eyes.spots[eyes.target], box)
+        )
         for box in eyes.doors
         if list(box) not in game.fake_doors.get(eyes.scene, [])
     )

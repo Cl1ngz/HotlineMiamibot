@@ -327,10 +327,12 @@ def act(plan, eyes, hands, now):
         and math.dist(eyes.spots[eyes.target], eyes.you) < THROW_RANGE
         and hands.right_up_at is None
         and (now >= hands.next_grab or swapped)
-        and now >= hands.ready_at
+        and (now >= hands.ready_at or (not eyes.gun and eyes.hand == hands.at_rest))
     ):
         # the crosshair is on him already (look_at above) - the gun flies there. Not while the last shot still
-        # plays: the game throws only after it, and by then that shot may have killed him (it flew elsewhere)
+        # plays: the game throws only after it, and by then that shot may have killed him (it flew elsewhere).
+        # A melee weapon back at rest throws at once, like it swings (the logs: a pipe swung at a shotgun guy, the
+        # throw at a Double Barrel guy 59 away waited out READY - 0.27 s more, shot first)
         press_right(game.mem, game.mem_rw)
         hands.right_up_at = now + HOLD
         hands.next_grab = now + GRAB_COOLDOWN
