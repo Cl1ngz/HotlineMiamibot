@@ -32,12 +32,23 @@ def share(plan, eyes, legs):
         "learned": sorted(eyes.learned),
         # the danger map: the cells a gunman sees (16 x 16, core/path.py)
         "fire": list(eyes.fire),
+        # a boss's floor: the kinds of weapon the arrows showed (decide.py marked_frames), the doors someone went
+        # through (see.py DOOR_SWING) - the logs couldn't tell why the bot went at the boss with an M16
+        "marks": sorted(marked_here(eyes.scene)),
+        "crossed": sorted([round(v) for v in box] for box in eyes.crossed),
     }
     with open(NOW_FILE + ".tmp", "w") as f:
         json.dump(data, f)
     os.replace(
         NOW_FILE + ".tmp", NOW_FILE
     )  # the swap is instant: the radar sees the old file or the new one
+
+
+def marked_here(scene):
+    """decide.py's marked kinds of weapon for this floor (imported here: decide.py is loaded after this file)."""
+    from .decide import marked_frames
+
+    return marked_frames.get(scene, set())
 
 
 def share_map(eyes, walls, windows, fakes, solid, through):

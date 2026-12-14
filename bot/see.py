@@ -8,7 +8,7 @@ from core import lockon
 from core.danger import SEES, cuts, line_rows, seen_cells, sees
 from core.enemies import find_me_card, is_enemy, matches, shelf_cards
 from core.memory import X_OFF, Y_OFF, read_double, read_kind, table_cards, where
-from core.path import area_of, blocked_cells, cell_of
+from core.path import CELL, area_of, blocked_cells, cell_of, walk_steps
 from core.scenes import line_key, save_doors, save_see, scene_id
 from core.shelf import Shelf
 from core.stairs import find_car, find_stairs
@@ -40,7 +40,7 @@ from core.weapons import (
 
 from . import game
 from .act import GRAB_STUCK, READY
-from .config import CAR_WAIT, FINISH_NEAR, GUN_RANK
+from .config import CAR_WAIT, EMPTY_HANDS, FINISH_NEAR, GUN_RANK
 from .share import share_map
 
 SCAN_EVERY = 0.25  # the slow part: enemies, weapons, stairs, the car
@@ -77,6 +77,12 @@ SAME_SPOT = 10  # a gun this close to where our empty one lies is that one
 # the bot can't see it swing). Standing by it doesn't open it (a Gun 7 guy stands by his door all level)
 DOOR_TOUCH = 8
 DOOR_OPEN_FOR = 2.0
+# ...but one someone WENT THROUGH stays open till the floor starts again: it swings open and rests there (the video,
+# level 4: two men went through a door at 8 s, at 30 s it stood open at 40 degrees - the bot took it for shut,
+# held the shotgun shot, the shotgun guy behind it shot it 60 away). Pushed this long ago it may still swing: an
+# M16 shot at one without a gun waits (see door_shot)
+DOOR_SWING = 0.5
+THROUGH_STEP = 48  # a step longer than this isn't a walk through a door
 STEP = 0.5  # you moved more than this since the last frame (an enemy: since the last look, every 0.1 s)
 # a spread gun's shot at someone by a door hits the door (the logs: 8 shotgun shells into doors, the plan
 # "THROUGH THE DOOR" a moment before or after): its box this much bigger (just past its end the shot hits the
@@ -95,6 +101,11 @@ DOOR_LEAF_FROM = 45
 # gun did nothing, the M16 guy came (the logs: 3 deaths) - wait for him to get up, then one click. The "sitting"
 # ones count too: one of them walked 181 -> 130 at a fists execution (a dog?) - dead on him
 EXEC_CLEAR = 130
+# ...fists take longer (0.9 s - and you're up with nothing): nobody walking at you (faster than EXEC_COMING) this
+# far along his way to you, behind walls too (the logs: fists on a lying one, a pipe guy 179 away behind a wall,
+# 17 steps of the walk, came on, ran the last 122 at the bot as it got up - dead 0.5 s after)
+EXEC_CLEAR_FISTS = 300
+EXEC_COMING = 20
 # the ammo read more than AMMO_DROP under the last number, the same gun, no shot: a wrong link (the logs:
 # 2 0 2 0 and 5 0 5 0 every few frames - a loaded shotgun thrown as "empty", another swapped for a bat with two
 # gunmen 10 away, dead). It goes down a shot at a time: such a read counts only after it held DROP_SURE
@@ -114,6 +125,14 @@ COMING = 30
 # you were seen this recently: you're not hidden (every frame is ~0.017 s)
 SEEN_LATELY = 0.1
 JUMP = 100  # you moved this far in one frame: a new floor, or the floor again after a death
+# ...or back on a spot you once came in at (the floor's start) after a death - also closer than JUMP to where you
+# died (the logs, the boss's floor: 4 deaths 4-80 from the start - none seen as a restart: the last try's arrows
+# over the new weapons there marked an M16 and a knife as weapons for him, an emptied M16 kept as "empty" - swapped
+# for a bat). This close to such a spot, gone RESTART_GONE or moved RESTART_MOVE in a frame (walking does ~5)
+START_NEAR = 6
+RESTART_GONE = 1.0
+RESTART_MOVE = 30
+STARTS_KEPT = 20  # the spots you came in at, the last this many
 JUMP_WALLS = 0.5  # ...then the walls are read again this much later
 # the arrow isn't found in some frames (the logs: to the arrow, to the stairs, to the arrow... every second):
 # keep where it pointed this long
@@ -129,6 +148,11 @@ WIDE = 1024
 # nobody left: the WIDE look (enemies past the usual shelf, the car) only this often - ~7 ms each, every scan
 # of a clear floor was slow
 WIDE_EVERY = 0.5
+# ...and with enemies known too, this often: after the GAME was restarted some of a floor's enemies lie past the
+# usual shelf - never seen, they shoot you (the logs, level 3 after a game restart: 3 of its enemies in the list,
+# the bot killed by 3 gunmen from the next room who never were - the blackbox's list neither). Found once, they
+# stay followed (eyes.still)
+WIDE_KNOWN_EVERY = 1.0
 # memory pieces (1 MB each) the arrow search looks through a frame when there's nothing else to do
 ARROW_HURRY = 4
 wide_at = {"enemies": 0.0, "car": 0.0}
@@ -211,11 +235,21 @@ def door_shot(eyes, now):
     xy = eyes.spots[eyes.target]
     gunman = eyes.target in eyes.shooters
     spread = gun_range(eyes.hand, game.names, math.inf) < math.inf
+    fake = game.fake_doors.get(eyes.scene, [])
     if not spread and not gunman:
         # an M16 at one without a gun: the door itself (an open one swings back: 9 bullets into it at a golf guy
-        # coming through, the logs). decide() waits for him away from the door - he comes out into the shot
-        return eyes.behind_door
-    fake = game.fake_doors.get(eyes.scene, [])
+        # coming through, the logs). decide() waits for him away from the door - he comes out into the shot.
+        # Not one someone went through that stands still now: it's open (the logs: a pipe guy up behind such a
+        # door 35-60 away for 0.7 s, the M16 held - he came through, dead)
+        return any(
+            crosses_box(eyes.you, xy, box)
+            for box in eyes.doors
+            if list(box) not in fake
+            and (
+                box not in eyes.crossed
+                or now - eyes.pushed.get(box, -math.inf) < DOOR_SWING
+            )
+        )
     # at a gunman: only a SHUT door stops the shot - through an open one he shoots you too
     doors = [
         box
@@ -273,14 +307,39 @@ def learn_killer(eyes):
 
 
 def exec_ok(eyes, shelf):
-    """May we sit on the lying target now? Nobody else stands close (see EXEC_CLEAR)."""
+    """May we sit on the lying target now? Nobody else stands close (see EXEC_CLEAR, EXEC_CLEAR_FISTS)."""
     clear = SEES if eyes.gun and eyes.ammo != 0 else EXEC_CLEAR
-    return not any(
-        card != eyes.target
-        and math.dist(xy, eyes.you) < clear
-        and read_kind(shelf, card, 0, 0x10) not in KNOCKED
+    standing = {
+        card: xy
         for card, xy in eyes.hidden.items()
+        if card != eyes.target and read_kind(shelf, card, 0, 0x10) not in KNOCKED
+    }
+    if any(math.dist(xy, eyes.you) < clear for xy in standing.values()):
+        return False
+    if eyes.hand not in EMPTY_HANDS:
+        return True
+    return not any(
+        eyes.coming.get(card, 0.0) > EXEC_COMING
+        and math.dist(xy, eyes.you) < EXEC_CLEAR_FISTS
+        and walk_steps(xy, eyes.you, eyes.blocked, EXEC_CLEAR_FISTS // CELL) is not None
+        for card, xy in standing.items()
     )
+
+
+def went_through(a, b, box):
+    """Did a step from a to b go through the door's box - from one side of the plank to the other, in the doorway?"""
+    left, top, right, bottom = box
+    if right - left >= bottom - top:  # lying (-): above it, then below it (or back)
+        across, middle, ends = 1, (top + bottom) / 2, (left, right)
+    else:  # standing (|): left of it, then right of it
+        across, middle, ends = 0, (left + right) / 2, (top, bottom)
+    first, second = a[across] - middle, b[across] - middle
+    if not (first <= 0 < second or second <= 0 < first):
+        return False
+    # where the step crosses the plank's line: in the doorway
+    along = 1 - across
+    at = a[along] + (b[along] - a[along]) * first / (first - second)
+    return ends[0] <= at <= ends[1]
 
 
 def update_doors(eyes, now):
@@ -309,12 +368,26 @@ def update_doors(eyes, now):
         for card, xy in eyes.hidden.items()
         if card in eyes.last_hidden and math.dist(xy, eyes.last_hidden[card]) > STEP
     ]
+    # who went through a door: it stays open (see DOOR_SWING) - you too. Not a jump (a restart, a card used again)
+    steps = [
+        (a, b)
+        for a, b in moves + [(eyes.last_you, eyes.you)]
+        if math.dist(a, b) < THROUGH_STEP
+    ]
     for box in eyes.doors:
-        if list(box) not in fake and any(
-            box_far(xy, box) < DOOR_TOUCH for xy in walking
-        ):
+        if list(box) in fake:
+            continue
+        if any(box_far(xy, box) < DOOR_TOUCH for xy in walking):
             eyes.opened[box] = now + DOOR_OPEN_FOR
-    shut = [box for box in eyes.doors if eyes.opened.get(box, 0) <= now]
+            eyes.pushed[box] = now
+        if box not in eyes.crossed and any(went_through(a, b, box) for a, b in steps):
+            eyes.crossed.add(box)
+            eyes.pushed[box] = now
+    shut = [
+        box
+        for box in eyes.doors
+        if box not in eyes.crossed and eyes.opened.get(box, 0) <= now
+    ]
     if shut != eyes.shut:
         eyes.shut = shut
         eyes.line_rows = line_rows(eyes.sight_lines + pane_lines(shut))
@@ -332,9 +405,9 @@ def see(eyes, now):
     took, clock = {}, time.perf_counter()
     # enemies from the whole shelf: every SCAN_EVERY, and EVERY frame for a moment after someone dropped out
     if now >= eyes.next_scan or now < eyes.rescan_until:
-        wide = not eyes.still and now >= wide_at["enemies"]
+        wide = now >= wide_at["enemies"]
         if wide:
-            wide_at["enemies"] = now + WIDE_EVERY
+            wide_at["enemies"] = now + (WIDE_KNOWN_EVERY if eyes.still else WIDE_EVERY)
         scan_cards = shelf_cards(shelf, shelf.records, WIDE) if wide else shelf.cards
         found = {r for r in scan_cards if is_enemy(shelf, r, game.rules)}
         # the ones we already follow stay, even when they're outside the usual shelf
@@ -370,6 +443,8 @@ def see(eyes, now):
                 eyes.empty_guns = []
                 eyes.low_guns = []
                 eyes.opened = {}
+                eyes.crossed = set()
+                eyes.pushed = {}
                 eyes.out_of_reach = []
                 eyes.arrow = None  # the last floor's arrow
                 eyes.arrows = []
@@ -483,13 +558,33 @@ def see(eyes, now):
     if me is None:
         raise OSError("no player found")
     you = (read_double(shelf, me + X_OFF), read_double(shelf, me + Y_OFF))
-    if math.dist(you, eyes.you) > JUMP:
+    moved = math.dist(you, eyes.you)
+    again = any(math.dist(you, xy) < START_NEAR for xy in eyes.starts)
+    if moved > JUMP or (
+        again and (now - eyes.you_seen_at > RESTART_GONE or moved > RESTART_MOVE)
+    ):
         if now - eyes.you_seen_at > DEATH_GAP:
             learn_killer(eyes)
         eyes.arrived_at = now
-        # the floor from its start again (after a death): our guns lie elsewhere, the doors are shut
+        others = [xy for xy in eyes.starts if math.dist(xy, you) >= START_NEAR]
+        eyes.starts = others[-STARTS_KEPT + 1 :] + [you]
+        if again:
+            # the floor from its start again: the gun in hand is a new one (its ammo unknown = loaded - not the
+            # last one's, carried up the stairs it stays)
+            eyes.restarted_at = now
+            eyes.ammo = None
+            eyes.fired_with = 0
+        # the floor from its start again (after a death): our guns lie elsewhere, the doors are shut, the
+        # weapons new (the arrows over them too)
         eyes.low_guns = []
+        eyes.empty_guns = []
+        eyes.lost_gun = None
+        eyes.out_of_reach = []
         eyes.opened = {}
+        eyes.crossed = set()
+        eyes.pushed = {}
+        eyes.arrow = None
+        eyes.arrows = []
         # ...or another floor with no pause (out of the metro to the street): its walls again in a moment - not
         # at once, the last floor's cards are still in memory then (read with them, the street had the metro's
         # walls: the way to the dumpster went off the street). The table's wall count changing reads them too
@@ -505,6 +600,12 @@ def see(eyes, now):
     eyes.hand = read_kind(shelf, me, 0, 0xA0)
     # the ammo stays from the last gun after you throw it - it means something only with a gun in hand
     eyes.gun = held_gun(eyes.hand, game.names)
+    # the shots from this gun (see Eyes.fired_with): from 0 when another one came into the hand
+    shot = fired(old_hand, eyes.hand)
+    if gun_frame(eyes.hand, game.names) != old_gun:
+        eyes.fired_with = 0
+    elif shot:
+        eyes.fired_with += 1
     if not eyes.gun:
         eyes.ammo = None
     else:
@@ -526,7 +627,7 @@ def see(eyes, now):
         eyes.ammo_live = ammo is not None
         if ammo is not None or gun_frame(eyes.hand, game.names) != old_gun:
             eyes.ammo = ammo
-        elif eyes.ammo and fired(old_hand, eyes.hand):
+        elif eyes.ammo and shot:
             # ...but a shot went meanwhile: one less (the logs: "2" kept, the last shots unread - 0.7 s of dry
             # clicks at an M16 guy and a shotgun guy 40 away; "1" kept after the last one - at a golf guy, dead)
             eyes.ammo -= 1
@@ -570,10 +671,10 @@ def see(eyes, now):
     # everyone who can shoot you, seen or behind a wall: standing with a gun, or sitting (weapon unknown)
     eyes.hidden = where(shelf, eyes.still)
     # a boss about (core/enemies.py load_boss_rules): his floor plays by other rules (decide.py)
-    eyes.boss_xy = None
+    eyes.boss_xy = eyes.boss_card = None
     for card, xy in eyes.hidden.items():
         if any(matches(shelf, card, *rule) for rule in game.bosses):
-            eyes.boss_floor, eyes.boss_xy = eyes.scene, xy
+            eyes.boss_floor, eyes.boss_xy, eyes.boss_card = eyes.scene, xy, card
     update_doors(eyes, now)
     eyes.shooters, eyes.sitters, eyes.pictures = {}, {}, {}
     for card, xy in eyes.hidden.items():

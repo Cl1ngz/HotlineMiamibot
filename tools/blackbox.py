@@ -173,6 +173,9 @@ DEATH_GAP = 0.5
 EXIT_RECENT = 3.0
 # a weapon showing up this close to where an enemy just dropped out (died / knocked down), this soon = his
 DROP_NEAR, DROP_TIME = 40, 1.5
+# the enemies past the usual 64 cards round the table: looked for this many places both ways, this often
+WIDE = 1024
+WIDE_EVERY = 1.0
 # the bot's way (bot/share.py path): told when its end moves, or its first PATH_AHEAD points change - not more often
 # than PATH_AGAIN for the same end; PATH_SHOWN points of it in the line
 PATH_AHEAD = 3
@@ -312,19 +315,28 @@ def spot(xy):
 
 
 next_look_pick = 0.0
+# a look chain from before the crosshair showed: picked again after this long, twice as long after every miss, up
+# to LOOK_PICK_MOST - the search takes ~0.5 s, nothing is written meanwhile (the logs: a 0.5 s hole every 5 s for
+# 20 s, a death in one of them)
+LOOK_PICK_FIRST = 5.0
+LOOK_PICK_MOST = 60.0
+look_pick_wait = LOOK_PICK_FIRST
 
 
 def read_look():
-    global next_look_pick
+    global next_look_pick, look_pick_wait
     try:
-        return read_double(mem, follow(mem, hands.LOOK_X)), read_double(
-            mem, follow(mem, hands.LOOK_Y)
+        look = (
+            read_double(mem, follow(mem, hands.LOOK_X)),
+            read_double(mem, follow(mem, hands.LOOK_Y)),
         )
+        look_pick_wait = LOOK_PICK_FIRST
+        return look
     except OSError:
-        # a look chain from before the crosshair showed: pick it again now and then
         now = time.monotonic()
         if now >= next_look_pick:
-            next_look_pick = now + 5.0
+            next_look_pick = now + look_pick_wait
+            look_pick_wait = min(look_pick_wait * 2, LOOK_PICK_MOST)
             hands.find_look(game, find_aim(game))
         return None
 
@@ -422,8 +434,12 @@ pending = None  # (when, why) - a save waiting for its aftermath
 next_scan = next_map = next_beat = next_dead = 0
 last_sample = None  # --changes
 last_bot = ""  # the bot's last status, without its numbers
+far_cards = set()  # enemies found past the usual shelf (see WIDE)
+next_wide = 0
 last_path = [None, -math.inf]  # (its end, its first points), when told - see PATH_AHEAD
 last_learned = []  # the bumped cells last told
+last_marks = []  # the bot's marked kinds of weapon last told (a boss's floor)
+last_crossed = []  # the doors the bot thinks stand open last told
 bot_sees = set()  # the enemies the bot thinks see you (its sight model), this sample
 bot_map_time = 0  # the bot's last floor written (bot/share.py share_map)
 exit_changed = -math.inf  # when the stairs or the car last went on / off
@@ -461,6 +477,23 @@ try:
                 candidates = [
                     c for c in shelf if any(matches(mem, c, *r) for r in rules)
                 ]
+                # the enemies past the usual shelf (after a game restart some lie there - see bot/see.py
+                # WIDE_KNOWN_EVERY): looked for every WIDE_EVERY, then followed
+                if now >= next_wide:
+                    next_wide = now + WIDE_EVERY
+                    far_cards.update(
+                        c
+                        for c in shelf_cards(mem, records, WIDE)
+                        if any(matches(mem, c, *r) for r in rules)
+                    )
+                far_cards.difference_update(
+                    [
+                        c
+                        for c in far_cards
+                        if not any(matches(mem, c, *r) for r in rules)
+                    ]
+                )
+                candidates += [c for c in far_cards if c not in set(candidates)]
                 if "enemies" in what and you is not None:
                     known = set(candidates)
                     there = set()
@@ -704,6 +737,25 @@ try:
                 + (" ".join(f"{x * 16},{y * 16}" for x, y in learned) or "none")
             )
             last_learned[:] = learned
+        # a boss's floor: the kinds the bot takes for his weapons; the doors it thinks stand open (someone went
+        # through them)
+        marks = sorted(bot.get("marks") or [])
+        if marks != last_marks:
+            events.append(
+                "bot marked weapons: "
+                + (", ".join(weapon_name(frame) for frame in marks) or "none")
+            )
+            last_marks[:] = marks
+        crossed = sorted(tuple(box) for box in bot.get("crossed") or [])
+        if crossed != last_crossed:
+            events.append(
+                "bot open doors: "
+                + (
+                    " ".join(f"({b[0]},{b[1]})-({b[2]},{b[3]})" for b in crossed)
+                    or "none"
+                )
+            )
+            last_crossed[:] = crossed
 
         held, f9 = read_inputs()
         if f9 and not f9_before:

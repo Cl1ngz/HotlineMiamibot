@@ -115,6 +115,11 @@ MARKED_NEAR = 40
 # counts (the weapons are new on every restart, a few lie close together: a pipe 33 from the arrow, the shotgun
 # under it 36 - the pipe taken for marked, the bot went at the boss with a golf club, the next time)
 MARK_CLEAR = 12
+# ...only arrows seen this lately, not this soon after you came: right after a restart the last try's arrows and
+# the new weapons under them (the logs, the boss's floor: an M16 and a knife "marked" so - the bot went at him with
+# them, 2 deaths)
+ARROW_FRESH = 0.25
+MARK_SETTLE = 1.0
 # a boss's floor, no weapon in hand that hurts him: he's closer than this and gets to the weapon for him before you
 # (or none lies about) - run from him first (the logs: the bot stood and shot the M16 at him, he walked up and
 # killed it, 13 times; 100 here: the bot walked to a shotgun 106 away, the boss 103 away right by it)
@@ -133,14 +138,16 @@ FLEE_SLACK = 1
 # up ~1.4 s later as a new card (the logs: down 130.9 -> up 132.4, down 132.6 -> up 134.2 - the bot was off to
 # the car)
 RISE_WAIT = 2.5
-# ...not with a gun that can't knock him down again: empty, its last shell, a Double Barrel after its shot (its
-# ammo can't be read) - to him at once, SPACE while he lies (the logs: both shells of a Double Barrel knocked him
-# down 104 away; 1.4 s waiting, he got up, the gun clicked - dead)
-REKNOCK_SHELLS = 2
+# ...with a shot left in the gun (a Double Barrel's ammo can't be read: its magazine less its shots since you took
+# it). Empty: to a weapon for him while he lies - SPACE on him does nothing till he stays down (the logs: one
+# Double Barrel shot knocked him down, 1.3 s of SPACE by him, he got up, dead; both shells, waiting, he got up,
+# the gun clicked - dead; the win: 3 shotgun knockdowns, he stayed down the third time, executed). No weapon
+# for him about: to him at once, SPACE while he lies
 # ...and nobody got up: the last one who fell lies there - a boss writhes on as a card the bot doesn't know (the
 # video: SPACE by him, ~3 s sitting on him, then the arrow over the girl). SPACE at that spot this long at most,
 # FINISH_TAPS taps - dead or not, it's only a moment
 FINISH_FOR = 8.0
+RISE_CLEAR = 64  # a weapon for him this close to where he lies: he's up by it
 FINISH_TAPS = 20
 # a boss's floor: this many shots of one gun at one man, from closer than IMMUNE_NEAR with nothing between, and he
 # still stands - that gun doesn't hurt his kind (level 4's boss and an M16: "missed - closer", walked at him, 9
@@ -223,6 +230,8 @@ meeting_since = 0.0
 # the goals of the last look and your hand the last frame - to see one taken
 last_goals = []
 last_hand = None
+# eyes.restarted_at the last frame (a restart: the gun in hand is a new one)
+last_restart = -math.inf
 # the floor you stepped on the stairs on, and when (once a floor - if they took you nowhere, on to them again)
 stepped_on = None
 stepped_at = -math.inf
@@ -281,6 +290,32 @@ def race(lying, mine, his):
         if best_key is None or key < best_key:
             best, best_key, best_lead = xy, key, lead
     return best, best_lead
+
+
+def weapons_for_him(eyes, marks, fresh):
+    """Where the weapons for the boss lie: the marked kinds on the floor - and where a fresh arrow points with
+    none of them under it (a kind weapon_names.json doesn't know, two lying close: the arrow tells, not the kind -
+    the logs: the arrow over something in his room, no weapon known there, the bot took a bat and a knife)."""
+    spots = [(x, y) for x, y, f in eyes.floor_weapons if f in marks]
+    if fresh:
+        # (not one walk() couldn't get to, or the press there took nothing - see.py out_of_reach)
+        spots += [
+            xy
+            for xy in eyes.arrows
+            if not any(
+                math.dist(xy, spot) < MARKED_NEAR for spot in spots + eyes.out_of_reach
+            )
+        ]
+    return spots
+
+
+def shots_left(eyes, frame):
+    """Shots left in the gun in hand (frame): the ammo read - else its magazine less its shots since you took it
+    (a Double Barrel's can't be read). None: not known."""
+    if frame is None or eyes.ammo is not None:
+        return eyes.ammo
+    full = game.names[frame].get("ammo")
+    return None if full is None else max(full - eyes.fired_with, 0)
 
 
 def flee_point(mine, his, fire, weapons):
@@ -437,7 +472,7 @@ def decide(eyes, hands, now):
     """What we want this frame -> a Plan. Looks at eyes (and hands: when the weapon is ready), never at the game.
     The first that fits wins: a weapon (empty hands) or the level goal (floor clear), the enemy you see,
     an enemy behind a wall, the red arrow, the car, the stairs, a shown spot."""
-    global hold_until, meeting, meeting_since, last_goals, last_hand
+    global hold_until, meeting, meeting_since, last_goals, last_hand, last_restart
     global stepped_on, stepped_at, grab_try, door_dodge, lure_card, lure_at
     you = eyes.you
     for xy in last_goals:
@@ -450,8 +485,11 @@ def decide(eyes, hands, now):
     if last_hand in EMPTY_HANDS and eyes.hand not in EMPTY_HANDS:
         # empty hands just took a weapon - it lay where you stand (not a swing: that's from a weapon in hand)
         left_arrows.append((eyes.scene, you, now))
-    if eyes.hand != last_hand:
-        hands.dry_presses = 0  # another weapon in hand: its own clicks count
+    if eyes.hand != last_hand or eyes.restarted_at != last_restart:
+        # another weapon in hand: its own clicks count. After a restart too: the same kind, a new one (the logs:
+        # an M16 clicked empty, the restart's full one taken for empty - swapped for a bat)
+        hands.dry_presses = 0
+    last_restart = eyes.restarted_at
     if eyes.gun and (
         hands.dry_presses >= DRY_EMPTY
         or (hands.dry_presses >= 1 and not eyes.ammo_live)
@@ -529,7 +567,10 @@ def decide(eyes, hands, now):
     under_arrow = eyes.arrow is not None and any(
         math.dist((x, y), eyes.arrow) < MARKED_NEAR for x, y, f in eyes.floor_weapons
     )
-    if boss_here:
+    fresh_arrows = (
+        now - eyes.arrow_seen_at < ARROW_FRESH and now - eyes.arrived_at > MARK_SETTLE
+    )
+    if boss_here and fresh_arrows:
         # the kind of the weapon each arrow is over - only the closest one to it: another lying by it isn't
         # marked (the logs: a pipe 40 from the arrow over a shotgun taken for marked too - the bot walked to the
         # pipe, the boss came)
@@ -546,7 +587,12 @@ def decide(eyes, hands, now):
             ):
                 marks.add(under[0][2])
     if marks:
-        armed = held_frame(eyes.hand) in marks and (not eyes.gun or eyes.ammo != 0)
+        # not one that proved it doesn't hurt him (see IMMUNE_SHOTS)
+        armed = (
+            held_frame(eyes.hand) in marks
+            and (not eyes.gun or eyes.ammo != 0)
+            and not harmless
+        )
     else:
         # none shown yet: any gun - until it proves useless
         armed = loaded and not harmless
@@ -556,9 +602,7 @@ def decide(eyes, hands, now):
         mine = steps_map(you, eyes.blocked, RACE_STEPS, eyes.area)
         if eyes.boss_xy is not None:
             his = steps_map(eyes.boss_xy, eyes.blocked, RACE_STEPS, eyes.area)
-        marked, lead = race(
-            [(x, y) for x, y, f in eyes.floor_weapons if f in marks], mine, his
-        )
+        marked, lead = race(weapons_for_him(eyes, marks, fresh_arrows), mine, his)
     boss_far = math.dist(eyes.boss_xy, you) if eyes.boss_xy is not None else math.inf
     if boss_here and eyes.still and not armed:
         # no weapon that hurts him: get one, run from him on the way (see FLEE_FAR, RACE_STEPS)
@@ -573,8 +617,8 @@ def decide(eyes, hands, now):
             )
         if boss_far < FLEE_FAR:
             # toward the weapons for him - none shown yet: toward any
-            lying = [
-                (x, y) for x, y, f in eyes.floor_weapons if f in marks or not marks
+            lying = weapons_for_him(eyes, marks, fresh_arrows) or [
+                (x, y) for x, y, f in eyes.floor_weapons if not marks
             ]
             back = flee_point(
                 mine,
@@ -1108,11 +1152,15 @@ def decide(eyes, hands, now):
                 text=f"MEETING one running at you behind a wall "
                 f"{math.dist(runners[card], you):3.0f} away, {eyes.running[card]:3.0f}/s",
             )
-    if eyes.hidden:
-        # not the ones walk() found no way to (behind glass...) - unless there's nobody else
-        pool = {
-            card: xy for card, xy in eyes.hidden.items() if can_reach(eyes, xy, now)
-        } or eyes.hidden
+    # not the ones walk() found no way to (behind glass...) - unless there's nobody else
+    pool = {
+        card: xy for card, xy in eyes.hidden.items() if can_reach(eyes, xy, now)
+    } or dict(eyes.hidden)
+    if boss_here and not armed:
+        # not the boss with nothing that hurts him (the logs: the weapon for him given up, at him with an M16,
+        # with a knife - 3 deaths). The others about him still
+        pool.pop(eyes.boss_card, None)
+    if pool:
         # the cheapest way (see HUNT_FIRE): no loaded gun - the ones without a gun first unless the way to them
         # goes through much more of the gunmen's sight
         costs = hunt_costs(eyes, you)
@@ -1165,20 +1213,45 @@ def decide(eyes, hands, now):
     # go without her - the wiki)
     after_fight = boss_here and eyes.cleared_at > eyes.arrived_at and not eyes.still
     # (frame: the gun in hand, from the boss's part above)
-    reknock = (
-        frame is not None
-        and eyes.ammo != 0
-        and not low_ammo(eyes.hand, eyes.ammo, game.names)
-        and not (
-            eyes.ammo is None
-            and game.names[frame].get("ammo", math.inf) <= REKNOCK_SHELLS
-        )
-    )
+    left = shots_left(eyes, frame)
+    reknock = frame is not None and (left is None or left > 0)
     if after_fight and now - eyes.cleared_at < RISE_WAIT and reknock:
+        # not right by him: up, he hits before the gun is ready (the logs: knocked down 28 away, the bot stood by)
+        back = None
+        if eyes.fell_at is not None and math.dist(eyes.fell_at, you) < RISE_CLEAR:
+            back = back_off_point(you, [eyes.fell_at], eyes.blocked, eyes.lines)
+        if back is not None:
+            return Plan(
+                goal=back,
+                close_enough=0,
+                text=f"BACKING from the one who fell, he may get up "
+                f"{math.dist(eyes.fell_at, you):3.0f} away",
+            )
         return Plan(
             stand=True,
             text=f"WAITING - he may get up, {RISE_WAIT - (now - eyes.cleared_at):.1f} s",
         )
+    if (
+        after_fight
+        and now - eyes.cleared_at < RISE_WAIT
+        and eyes.fell_at is not None
+        and (eyes.gun or eyes.hand in EMPTY_HANDS)
+    ):
+        # an empty gun, nothing in hand: a weapon for him while he lies (see RISE_WAIT) - not one by him. A
+        # weapon for him in hand that isn't a gun: SPACE on him (below)
+        lying = [
+            xy
+            for xy in weapons_for_him(eyes, marks, fresh_arrows)
+            if math.dist(xy, eyes.fell_at) > RISE_CLEAR
+        ]
+        spot, _ = race(lying, steps_map(you, eyes.blocked, RACE_STEPS, eyes.area), {})
+        if spot is not None:
+            return Plan(
+                grab=spot,
+                goal=spot,
+                close_enough=GRAB_REACH,
+                text=f"TO A WEAPON FOR HIM while he lies {math.dist(spot, you):3.0f} away",
+            )
     if (
         after_fight
         and eyes.fell_at is not None

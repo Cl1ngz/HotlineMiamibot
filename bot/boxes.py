@@ -61,6 +61,11 @@ class Eyes:
     doors: list = field(default_factory=list)
     opened: dict = field(default_factory=dict)
     shut: list | None = None
+    # the doors someone went through (open till the floor starts again), {box: when someone pushed it last}
+    crossed: set = field(default_factory=set)
+    pushed: dict = field(default_factory=dict)
+    # the spots you came in at (a floor's start - see.py START_NEAR)
+    starts: list = field(default_factory=list)
     arrow: tuple | None = None
     # what every live arrow points at (core/arrow.py points) - a boss's floor shows one over each weapon for him
     arrows: list = field(default_factory=list)
@@ -70,13 +75,16 @@ class Eyes:
         -math.inf
     )  # when the arrow was found last (see.py keeps it ARROW_KEEP)
     arrived_at: float = -math.inf
+    # when the floor started again (you back on a spot you came in at)
+    restarted_at: float = -math.inf
     cleared_at: float = -math.inf  # when the last enemy of the floor died
     # where the last one who dropped out of the enemies stood (died or knocked down) - decide.py FINISH_FOR
     fell_at: tuple | None = None
     # the target's card +0x14 (his kind) - decide.py IMMUNE_SHOTS
     target_kind: int | None = None
-    # where the boss stands (core/enemies.py load_boss_rules), None: none about
+    # where the boss stands (core/enemies.py load_boss_rules) and his card, None: none about
     boss_xy: tuple | None = None
+    boss_card: int | None = None
     # [(x, y, frame)] the weapons on the floor the bot may take (like weapons, with the kind)
     floor_weapons: list = field(default_factory=list)
     came_by: tuple | None = None
@@ -89,6 +97,8 @@ class Eyes:
     hand: int = 0
     gun: bool = False
     ammo: int | None = None
+    # shots from the gun in hand since you took it (its ammo can't always be read - decide.py counts them off)
+    fired_with: int = 0
     you_seen_at: float = (
         -math.inf
     )  # when see() last found you (every shot hides your card for a frame)
