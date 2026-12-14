@@ -81,6 +81,8 @@ class Eyes:
         -math.inf
     )  # when the arrow was found last (see.py keeps it ARROW_KEEP)
     arrived_at: float = -math.inf
+    # a new floor found by its walls: keep where you stand as its start (see.py)
+    start_due: bool = False
     # when the floor started again (you back on a spot you came in at)
     restarted_at: float = -math.inf
     cleared_at: float = -math.inf  # when the last enemy of the floor died
@@ -118,6 +120,8 @@ class Eyes:
         default_factory=dict
     )  # {card: (x, y)} the standing ones you see with a gun
     lying: bool = False
+    # the target is a sitter getting up: no shot, no swing, no throw at him now (see.py RISE_MOST)
+    getting_up: bool = False
     behind_door: bool = False
     # a gun's shot at the target would hit a door (see.py DOOR_EDGE...), and when / at whom one was last behind one
     door_shot: bool = False
@@ -153,6 +157,9 @@ class Eyes:
     # (walls and glass - sight_lines - and the shut doors) for numpy
     shooters: dict = field(default_factory=dict)
     sitters: dict = field(default_factory=dict)
+    # {card: picture} each sitter's +0xA0 when first seen sitting, {card: since when} the ones showing another
+    sat_with: dict = field(default_factory=dict)
+    rising: dict = field(default_factory=dict)
     # {card: his +0xA0 picture} of the shooters - which gun he holds (decide.py enemy_reach)
     pictures: dict = field(default_factory=dict)
     sight: dict = field(default_factory=dict)
@@ -181,6 +188,18 @@ class Hands:
     rest_hand: int | None = None
     ready_at: float = 0
     at_rest: int | None = None
+    # your hand and since when it shows (back at rest after a swing: act.py THROW_SHOWS)
+    hand_seen: int | None = None
+    hand_since: float = 0
+    # the last throw press until it shows: (when, your hand, how long it was back at rest - None: not early)
+    throw_press: tuple | None = None
+    # {hand at rest: s} this long after a swing that weapon's throw waits (a press sooner did nothing)
+    throw_lock: dict = field(default_factory=dict)
+    # the one not to shoot or swing at now: the weapon in hand doesn't hurt him (decide.py sets it - the boss)
+    spare: int | None = None
+    # at whom the last swing or shot was pressed, and when it came (decide.py PROVE_WITHIN)
+    hit_who: int | None = None
+    hit_at: float = -math.inf
     # gun presses in a row that fired nothing (no fire picture) - tells an empty gun when the ammo can't be read
     dry_presses: int = 0
     # the guy we shoot at and how many shots he got - a hit kills, so more = something's in the way

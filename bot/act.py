@@ -13,7 +13,7 @@ from core.hands import (
     release_left,
     release_right,
 )
-from core.weapons import gun_range
+from core.weapons import gun_frame, gun_range, throw_wait
 
 from . import game
 from .config import (
@@ -68,12 +68,27 @@ GRAB_COOLDOWN = 0.5  # after a right click: +0xA0 changes a moment later, and a 
 EMPTY_REGRAB = 0.3
 # not moving this long by a weapon we want (pushing at a counter, a wall's edge between): press from GRAB_STUCK,
 # a weapon in hand too (a swap) - the game takes it from further than the bot can walk to (the logs: an M16 26
-# away behind a counter, 6 s of pushing, one press by hand took it). Too far, a weapon in hand flies away
+# away behind a counter, 6 s of pushing, one press by hand took it; standing still it took weapons from 31-34
+# away, swaps too - a shotgun behind a sofa 31 away, 1.2 s of pushing, the boss came). Too far, a weapon in hand
+# flies away
 GRAB_STUCK_AFTER = 0.5
-GRAB_STUCK = 30
+GRAB_STUCK = 34
 GRAB_SAME = 4  # a weapon this close to plan.grab is the one pressed for
+# a throw shows in your hand 0.16-0.21 s after the press: the same hand THROW_SHOWS after it = the game threw
+# nothing - press again at once, not after GRAB_COOLDOWN. Right after a swing some weapons throw nothing: the bat
+# back at rest 0.0-0.04 s, 5 presses of 5 did nothing (the logs: the next press 0.5 s later, a shotgun guy 66 away
+# shot first - twice). So a throw waits "throw_wait" of weapon_names.json after a swing, and a press that did
+# nothing teaches the bot more: that weapon then waits that long + THROW_STEP
+THROW_SHOWS = 0.25
+THROW_STEP = 0.05
 # a shotgun kills sure only this close (the logs: 21 of 27 shots under 45 killed, about half further)
 SURE_SHOT = 45
+# a gun of few shells (its magazine SETTLE_AMMO at most - a Double Barrel): the next shot at the same one waits
+# SHOT_SETTLE after the last - a hit kills, his card drops 0-0.2 s after it (the logs: both barrels at an M16 guy
+# 240 away 0.2 s apart, the first killed him, the bot was left with nothing among 4 gunmen). Not at one closer
+# than SURE_SHOT or running at you (GRAZE_RUSH)
+SHOT_SETTLE = 0.3
+SETTLE_AMMO = 2
 # a shot along a wall's face hits the wall (the logs, 389 shots of the M16, the shotgun and the Double Barrel:
 # closer than GRAZE to a wall box 23% killed him, clear of them 55% - a shotgun shell at a Double Barrel guy 47
 # away along a wall's face, he walked on to 19 and shot during the pump). Such a shot waits GRAZE_WAIT at most:
@@ -104,6 +119,12 @@ STUCK_TAP_AFTER = 0.5  # you want to walk but nothing moved this long: a dialogu
 TALK_GUN_AFTER = 2.5
 TALK_GUN_CLICKS = 3
 TALK_GUN_EVERY = 1.0
+# ...but after him, nobody standing on his floor: his last words ("please, no!") hold you - a click right away, the
+# shot of a loaded gun goes nowhere then (the logs: 2.4 s held each time on the way to finish him, bumps learned
+# meanwhile, the way round went into a corner - the user stopped the bot)
+# at the spot where he lies, every FINISH_CLICK_EVERY-th tap is a click instead of SPACE: those words came up as
+# the bot got to him, SPACE did nothing under them (the logs: 12 taps by him, no execution, the bot stood)
+FINISH_CLICK_EVERY = 5
 # you alone haven't moved this long while you want to walk, an empty gun in hand: throw it (the logs: 25 s in a
 # doorway with an empty Double Barrel, every key held in vain - the right button freed him at once)
 STUCK_THROW_AFTER = 2.0
@@ -140,6 +161,7 @@ def start_swing(hands, eyes, now):
     the game swings the moment the weapon is ready - if the button is down then."""
     press_left(game.mem, game.mem_rw)
     hands.rest_hand = eyes.hand
+    hands.hit_who = eyes.target
     hands.release_at = now + (GUN_WAIT if eyes.gun else SWING_WAIT)
     if eyes.gun:
         hands.shots = hands.shots + 1 if eyes.target == hands.shot_at else 1
@@ -157,6 +179,7 @@ def swing_done(hands, now):
     release_left(game.mem, game.mem_rw)
     hands.dry_presses = 0
     hands.release_at = None
+    hands.hit_at = now
     hands.ready_at = now + READY.get(hands.rest_hand, READY_UNKNOWN)
     hands.at_rest = hands.rest_hand
     hands.rest_hand = None
@@ -230,6 +253,43 @@ def held_for_graze(hands, eyes, xy, now):
     return now - hands.graze[1] < GRAZE_WAIT
 
 
+def settling(hands, eyes, far, now):
+    """A gun of few shells, its last shot at him SHOT_SETTLE ago at most: wait - it may have killed him."""
+    if (
+        not eyes.gun
+        or hands.shot_at != eyes.target
+        or now - hands.hit_at >= SHOT_SETTLE
+    ):
+        return False
+    full = game.names[gun_frame(eyes.hand, game.names)].get("ammo")
+    return (
+        full is not None
+        and full <= SETTLE_AMMO
+        and far > SURE_SHOT
+        and eyes.closing < GRAZE_RUSH
+    )
+
+
+def throw_shown(hands, eyes, now):
+    """Did the last throw press fly? The same hand THROW_SHOWS after it: no - the next press may come now, and
+    if it was pressed right after a swing, that weapon's throws wait longer after one (see THROW_SHOWS)."""
+    if hands.throw_press is None:
+        return
+    pressed_at, hand, rested = hands.throw_press
+    if eyes.hand != hand:
+        hands.throw_press = None
+    elif now - pressed_at >= THROW_SHOWS:
+        hands.throw_press = None
+        hands.next_grab = now
+        if rested is not None:
+            lock = max(
+                hands.throw_lock.get(hand, throw_wait(hand, game.names)),
+                rested + THROW_STEP,
+            )
+            hands.throw_lock[hand] = lock
+            print(f"\nTHROW: none {rested:.2f} s after a swing, waits {lock:.2f} s")
+
+
 def let_go(hands, now):
     """Let go of every button whose time is up."""
     if hands.release_at is not None and now >= hands.release_at:
@@ -251,6 +311,9 @@ def let_go(hands, now):
 def act(plan, eyes, hands, now):
     """The buttons: aim at the target and hit him, right click what the plan wants to grab."""
     swing_started(hands, eyes, now)
+    if eyes.hand != hands.hand_seen:
+        hands.hand_seen, hands.hand_since = eyes.hand, now
+    throw_shown(hands, eyes, now)
     if eyes.target is not None:
         xy = eyes.spots[eyes.target]
         look_at(game.mem, game.mem_rw, xy)
@@ -272,17 +335,18 @@ def act(plan, eyes, hands, now):
             and hands.release_at is None
             and now >= hands.next_swing
             and (now >= hands.ready_at or eyes.hand == hands.at_rest)
+            # a sitter getting up: not him - the standing one he turns into (see.py RISE_MOST)
+            and not eyes.getting_up
+            # nor the one the weapon in hand doesn't hurt (decide.py: the boss)
+            and eyes.target != hands.spare
             # a door in the way: a swing hits it - a gun's shot too, by its edge and its open leaf (see.py
             # DOOR_EDGE). Closer than DOOR_SWING it's open
             and (
                 not (eyes.door_shot if eyes.gun else eyes.behind_door)
                 or far < DOOR_SWING
             )
-            and (
-                not (eyes.door_shot if eyes.gun else eyes.behind_door)
-                or far < DOOR_SWING
-            )
             and not held_for_graze(hands, eyes, xy, now)
+            and not settling(hands, eyes, far, now)
         ):
             start_swing(hands, eyes, now)
     # by a weapon we want: where you stand since when - you don't move closer: a counter, a wall's edge
@@ -321,22 +385,40 @@ def act(plan, eyes, hands, now):
         and eyes.hand != hands.grab_from[1]
         and math.dist(eyes.you, hands.grab_from[0]) > GRAB_STUCK
     )
+    # a melee weapon back at rest after a swing: for how long (None: a gun, or not back yet)
+    rested = (
+        now - hands.hand_since if not eyes.gun and eyes.hand == hands.at_rest else None
+    )
     if (
         plan.throw
         and eyes.target is not None
+        and not eyes.getting_up
         and math.dist(eyes.spots[eyes.target], eyes.you) < THROW_RANGE
         and hands.right_up_at is None
         and (now >= hands.next_grab or swapped)
-        and (now >= hands.ready_at or (not eyes.gun and eyes.hand == hands.at_rest))
+        and (
+            now >= hands.ready_at
+            or (
+                rested is not None
+                and rested
+                >= hands.throw_lock.get(eyes.hand, throw_wait(eyes.hand, game.names))
+            )
+        )
     ):
         # the crosshair is on him already (look_at above) - the gun flies there. Not while the last shot still
         # plays: the game throws only after it, and by then that shot may have killed him (it flew elsewhere).
         # A melee weapon back at rest throws at once, like it swings (the logs: a pipe swung at a shotgun guy, the
-        # throw at a Double Barrel guy 59 away waited out READY - 0.27 s more, shot first)
+        # throw at a Double Barrel guy 59 away waited out READY - 0.27 s more, shot first) - unless that weapon
+        # throws nothing that soon (see THROW_SHOWS)
         press_right(game.mem, game.mem_rw)
         hands.right_up_at = now + HOLD
         hands.next_grab = now + GRAB_COOLDOWN
         hands.grab_from = None
+        hands.throw_press = (
+            now,
+            eyes.hand,
+            rested if now < hands.ready_at else None,
+        )
     if plan.use:
         if math.dist(plan.goal, eyes.you) <= USE_LOOK:
             # the crosshair on it - a throw flies there
@@ -369,12 +451,17 @@ def act(plan, eyes, hands, now):
         if (
             math.dist(plan.goal, eyes.you) < EXECUTE_REACH
             and hands.space_up_at is None
+            and hands.release_at is None
             and now >= hands.next_swing
         ):
-            key_down(game.mem, game.mem_rw, KEY_SPACE)
-            hands.space_up_at = now + EXEC_TAP
-            hands.next_swing = now + EXEC_EVERY
-            hands.mounted_until = now + MOUNTED_FOR
+            if hands.finish_taps % FINISH_CLICK_EVERY == FINISH_CLICK_EVERY - 1:
+                # his last words may hold the game: SPACE does nothing under them (see FINISH_CLICK_EVERY)
+                click(hands, now)
+            else:
+                key_down(game.mem, game.mem_rw, KEY_SPACE)
+                hands.space_up_at = now + EXEC_TAP
+                hands.next_swing = now + EXEC_EVERY
+                hands.mounted_until = now + MOUNTED_FOR
             hands.finish_taps += 1
     # a dialogue stops the whole game: you want to walk, but neither you nor any enemy moves - the ones behind
     # the walls too -> click the text away (stuck at a wall in a fight is different: the enemies keep coming.
@@ -404,7 +491,8 @@ def act(plan, eyes, hands, now):
             not loaded
             or (
                 eyes.boss_floor == eyes.scene
-                and now - hands.still_since > TALK_GUN_AFTER
+                and now - hands.still_since
+                > (TALK_GUN_AFTER if eyes.still else STUCK_TAP_AFTER)
                 and hands.talk_clicks < TALK_GUN_CLICKS
             )
         )

@@ -150,6 +150,15 @@ def low_ammo(hand, ammo, names):
     return ammo <= 1 or (full is not None and ammo < full / 2)
 
 
+def throw_wait(hand, names):
+    """How long after a swing the melee weapon in your hand throws: "throw_wait" in weapon_names.json (a press
+    sooner does nothing - the bat), else 0."""
+    for info in names.values():
+        if info.get("kind") == "melee" and hand in pictures(info, "hand"):
+            return info.get("throw_wait", 0.0)
+    return 0.0
+
+
 def gun_range(hand, names, most):
     """How far the gun in your hand kills: "range" in weapon_names.json (a shotgun's pellets spread), else most."""
     frame = gun_frame(hand, names)

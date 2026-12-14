@@ -9,7 +9,14 @@ from core.arrow import ArrowWatch
 from core.enemies import find_aim, find_me_card, load_boss_rules, load_rules
 from core.hands import find_button, find_look
 from core.memory import attach, open_rw
-from core.scenes import load_doors, load_scenes, load_see, load_solid, load_trust
+from core.scenes import (
+    load_bosses,
+    load_doors,
+    load_scenes,
+    load_see,
+    load_solid,
+    load_trust,
+)
 from core.weapons import load_names
 
 # at the start wait this long for the crosshair (find_look picks the look chain by it)
@@ -31,6 +38,8 @@ trust_full = None
 solid = None
 # floor name -> {wall line: deaths}: lines a gunman shot the bot through (see.py learns them)
 seethrough = None
+# the weapons that knocked each boss down, and which floor the stairs lead to (decide.py learns them)
+boss_floors = None
 # the red arrow: a little search every frame (core/arrow.py)
 watch = None
 
@@ -48,6 +57,7 @@ def load():
         trust_full, \
         solid, \
         seethrough, \
+        boss_floors, \
         watch
     mem, regions, _static_regions = attach()
     mem_rw = open_rw()
@@ -59,6 +69,7 @@ def load():
     trust_full = load_trust()
     solid = load_solid()
     seethrough = load_see()
+    boss_floors = load_bosses()
     watch = ArrowWatch(mem, regions)
     if not rules:
         raise SystemExit(

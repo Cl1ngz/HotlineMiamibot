@@ -61,6 +61,11 @@ KNOCKED = (0x16, 0x12B)
 # card +0x14 of an enemy sitting (rule 2): his weapon shows only when he gets up - and then he shoots within ~0.4 s
 # if it's a gun (level 3: 8 deaths to one man by the TV), so the bot counts every sitter as one
 SITTING = 0xA6
+# a sitter whose +0xA0 isn't the one he sat with gets up: for ~0.1 s, then his card goes and a standing one comes
+# 0.1-0.3 s later a bit aside. A shot at him then hits nothing (the logs: a shotgun shell at one getting up from his
+# desk, the M16 guy stood up during the pump and shot - dead twice; the one shot as he stood died). Held this long
+# at most (all the logs: none showed another picture longer than 0.1 s)
+RISE_MOST = 0.5
 # an execution takes 1 s and an enemy runs ~180 in that time: no SPACE while someone stands closer
 EXEC_SAFE = 200
 # a standing enemy this close: aim at the NEAREST one (of two running at you, the first one there gets hit first)
@@ -238,12 +243,23 @@ def sort_weapons(eyes, floor, now):
 
 
 def fired(old_hand, hand):
-    """Did the gun just shoot - its hand went to a "fire" picture (weapon_names.json)?"""
+    """Did the gun just shoot - its hand went to a "fire" picture (weapon_names.json)? From another one too: a
+    Double Barrel's barrels show 0x5f and 0x60, both at once go 0x5f -> 0x60 (the logs: 24 times, never a shot
+    after it - one counted, the bot hid with an empty gun as a loaded one among 4 gunmen)."""
     frame = gun_frame(hand, game.names)
     if frame is None:
         return False
-    fire = pictures(game.names[frame], "fire")
-    return hand in fire and old_hand not in fire
+    return hand in pictures(game.names[frame], "fire") and old_hand != hand
+
+
+def gun_empty(eyes):
+    """No shot left in the gun in hand: its ammo reads 0 - or unread and it shot as often as it holds."""
+    if not eyes.gun:
+        return False
+    if eyes.ammo is not None:
+        return eyes.ammo == 0
+    full = game.names[gun_frame(eyes.hand, game.names)].get("ammo")
+    return full is not None and eyes.fired_with >= full
 
 
 def door_shot(eyes, now):
@@ -331,7 +347,8 @@ def learn_killer(eyes):
 
 def exec_ok(eyes, shelf):
     """May we sit on the lying target now? Nobody else stands close (see EXEC_CLEAR, EXEC_CLEAR_FISTS)."""
-    clear = SEES if eyes.gun and eyes.ammo != 0 else EXEC_CLEAR
+    empty = gun_empty(eyes)
+    clear = SEES if eyes.gun and not empty else EXEC_CLEAR
     standing = {
         card: xy
         for card, xy in eyes.hidden.items()
@@ -339,7 +356,9 @@ def exec_ok(eyes, shelf):
     }
     if any(math.dist(xy, eyes.you) < clear for xy in standing.values()):
         return False
-    if eyes.hand not in EMPTY_HANDS:
+    # an empty gun falls out of your hand too: you're up with nothing as with fists (the logs: an empty Double
+    # Barrel, two gunmen running at you 200 away - up with nothing, shot)
+    if eyes.hand not in EMPTY_HANDS and not empty:
         return True
     return not any(
         eyes.coming.get(card, 0.0) > EXEC_COMING
@@ -493,6 +512,7 @@ def see(eyes, now):
             scene = scene_id(walls)
             if scene != eyes.scene:
                 eyes.arrived_at = now
+                eyes.start_due = True
                 eyes.no_way = {}
                 eyes.empty_guns = []
                 eyes.low_guns = []
@@ -652,6 +672,13 @@ def see(eyes, now):
         eyes.next_walls = now + JUMP_WALLS
         # and where walk() found no way: those were cells of the last floor
         eyes.no_way = {}
+    if eyes.start_due:
+        # a new floor found by its walls, not by a jump: its stairs stand right over the last floor's (the logs,
+        # level 4: the boss's floor starts 5 from where the last one's stairs were - its start never kept, two
+        # restarts there not seen: the last try's arrows over the new weapons marked a pipe as one for him)
+        eyes.start_due = False
+        others = [xy for xy in eyes.starts if math.dist(xy, you) >= START_NEAR]
+        eyes.starts = others[-STARTS_KEPT + 1 :] + [you]
     eyes.you_moved = math.dist(you, eyes.you) > STEP
     eyes.you = you
     eyes.you_seen_at = now
@@ -737,15 +764,21 @@ def see(eyes, now):
             eyes.boss_floor, eyes.boss_xy, eyes.boss_card = eyes.scene, xy, card
     update_doors(eyes, now, shelf)
     eyes.shooters, eyes.sitters, eyes.pictures = {}, {}, {}
+    sat_with, rising = {}, {}
     for card, xy in eyes.hidden.items():
         picture = read_kind(shelf, card, 0, 0xA0)
         if read_kind(shelf, card, 0, 0x14) == SITTING:
             eyes.sitters[card] = xy
+            # another picture than the one he sat with: he gets up (see RISE_MOST)
+            sat_with[card] = eyes.sat_with.get(card, picture)
+            if picture != sat_with[card]:
+                rising[card] = eyes.rising.get(card, now)
         elif read_kind(shelf, card, 0, 0x10) not in KNOCKED and enemy_gun(
             picture, game.names
         ):
             eyes.shooters[card] = xy
             eyes.pictures[card] = picture
+    eyes.sat_with, eyes.rising = sat_with, rising
     # the danger map: what each of them sees (again only when he stepped into another cell). At most
     # SIGHT_PER_FRAME of them a frame, the closest to you first - the others keep the old one a frame longer
     # (~2 ms each; ten of them walking about made 40 ms frames)
@@ -828,6 +861,10 @@ def see(eyes, now):
     )
     eyes.lying = (
         eyes.target is not None and read_kind(shelf, eyes.target, 0, 0x10) in KNOCKED
+    )
+    # a sitter getting up: the standing one he turns into is the one to hit (see RISE_MOST)
+    eyes.getting_up = (
+        eyes.target in eyes.rising and now - eyes.rising[eyes.target] < RISE_MOST
     )
     eyes.exec_ok = eyes.lying and exec_ok(eyes, shelf)
     # a real door between you and the target (the fake ones are walls already)

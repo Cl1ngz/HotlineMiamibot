@@ -18,6 +18,9 @@ SOLID_FILE = "solid.json"
 # floor name -> {"x1,y1,x2,y2": deaths}: wall lines a gunman shot the bot through (see.py) - at SEE_LEARN deaths
 # they stop hiding you from the gunmen (a counter, a window frame the map calls a wall)
 SEE_FILE = "seethrough.json"
+# "weapons": boss floor -> the kinds (weapon frames) that knocked him down there, "next": floor -> the floor its
+# stairs lead to - so the floor before a boss's brings one up (decide.py)
+BOSS_FILE = "bosses.json"
 
 
 def scene_id(walls):
@@ -77,6 +80,20 @@ def load_solid():
 def save_solid(cells):
     with open(SOLID_FILE, "w") as f:
         json.dump(cells, f, indent=4)
+
+
+def load_bosses():
+    """{"weapons": {boss floor: [frames]}, "next": {floor: next floor}} - empty ones when nothing was saved yet."""
+    floors = {"weapons": {}, "next": {}}
+    if os.path.exists(BOSS_FILE):
+        with open(BOSS_FILE) as f:
+            floors.update(json.load(f))
+    return floors
+
+
+def save_bosses(floors):
+    with open(BOSS_FILE, "w") as f:
+        json.dump(floors, f, indent=4)
 
 
 def load_see():

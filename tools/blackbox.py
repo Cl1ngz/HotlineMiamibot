@@ -425,6 +425,8 @@ dropped_out = []  # (when, where, card, picture) of enemies that just left the l
 deaths, told_new = [], set()
 movers = {}  # {card: [where last look, when first seen, steps in a row, when last told]} - see MOVER_STEPS
 arrow_was = None  # where the red arrow pointed when last told
+# the spots live arrows pointed at, told already (a boss's floor shows one over each weapon for him)
+arrows_told = []
 arrow_seen = -math.inf  # when it was last found
 hand = None
 you = last_you = None
@@ -574,6 +576,20 @@ try:
                     elif arrow_was is not None and now - arrow_seen > ARROW_GONE:
                         events.append("the red arrow is gone")
                         arrow_was = None
+                        arrows_told = []
+                    # all of them when a new one comes (which weapons the bot takes as marked for the boss)
+                    points = watch.points()
+                    new = [
+                        xy
+                        for xy in points
+                        if all(math.dist(xy, old) > ARROW_MOVED for old in arrows_told)
+                    ]
+                    if new:
+                        # (the drawing lists hold each one a few times over)
+                        spots = sorted({(round(x), round(y)) for x, y in points})
+                        where = " ".join(spot(xy) for xy in spots)
+                        events.append(f"red arrows: {where}")
+                        arrows_told += new
                 if "items" in what:
                     stairs, car = (
                         find_stairs(mem, records),
@@ -673,6 +689,7 @@ try:
                         )
                         items["map"] = len(boxes)
                         watch.search_all()  # a new floor: its arrow may sit anywhere
+                        arrows_told = []
                         movers.clear()  # its cards are new things in old spots
                         # every box as the game has it (left, top, right, bottom) - the walls, the doors, the
                         # glass - so a death by a wall can be checked against what's really there

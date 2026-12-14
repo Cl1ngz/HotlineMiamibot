@@ -4,6 +4,7 @@ import math
 
 from core.danger import SEES, corner, cover, line_rows, seen_cells, sees
 from core.path import CELL, cell_of, cost_map, middle, steps_map, steps_to, walk_steps
+from core.scenes import save_bosses
 from core.walls import box_far, can_see, pane_lines
 from core.weapons import choose_weapon, gun_frame, held_rank, low_ammo, pictures
 
@@ -120,6 +121,10 @@ MARK_CLEAR = 12
 # them, 2 deaths)
 ARROW_FRESH = 0.25
 MARK_SETTLE = 1.0
+# ...and a kind counts only once it lay under one this long on end: one look can catch an arrow by another weapon
+# (they bob, a few weapons lie close together - the logs: a bat 34 from the Double Barrel under the arrow "marked"
+# for him, the bot went for it)
+MARK_SURE = 0.3
 # a boss's floor, no weapon in hand that hurts him: he's closer than this and gets to the weapon for him before you
 # (or none lies about) - run from him first (the logs: the bot stood and shot the M16 at him, he walked up and
 # killed it, 13 times; 100 here: the bot walked to a shotgun 106 away, the boss 103 away right by it)
@@ -148,7 +153,7 @@ RISE_WAIT = 2.5
 # FINISH_TAPS taps - dead or not, it's only a moment
 FINISH_FOR = 8.0
 RISE_CLEAR = 64  # a weapon for him this close to where he lies: he's up by it
-FINISH_TAPS = 20
+FINISH_TAPS = 40
 # a boss's floor: this many shots of one gun at one man, from closer than IMMUNE_NEAR with nothing between, and he
 # still stands - that gun doesn't hurt his kind (level 4's boss and an M16: "missed - closer", walked at him, 9
 # deaths). Then the weapon under the arrow first, and no walking closer with the useless one
@@ -201,6 +206,18 @@ GRAB_RUSH = 0.5
 # at most. Stepped on = this close to them
 STAIRS_ON = 12
 STAIRS_WAIT = 2.5
+# the floor changed this soon after you stepped on the stairs: they lead there (bosses.json "next")
+NEXT_FLOOR_WITHIN = 5.0
+# a boss's card dropped out this soon after your hit at him, seen closer than GUN_RANGE the frame before: he fell
+# - the kind in hand hurts him (not a card gone off the shelf, far away). Kept (bosses.json
+# "weapons"): on his floor it counts from the start, and the floor before his brings one up the stairs, this many
+# steps away at most (the logs, level 4: the bot came up with an M16, the shotguns for him across the room, the
+# boss in the way - 4 deaths before it got one; with a shotgun brought up he fell at once)
+PROVE_WITHIN = 0.3
+BRING_STEPS = 60
+# ...with this many shots left at least: he fell 3 times before he stayed down (the logs: a shotgun with 2 shells
+# brought up, he fell twice, got up, the gun clicked - dead twice). Fewer: one of a kind for him that holds more
+BOSS_SHOTS = 3
 # a gunman who saw you this recently counts as one who sees you for a weapon (one step out of his sight he's still
 # there: the logs, hiding from a shotgun guy, out again for a gun 72 away - shot)
 GUNMAN_LATELY = 1.0
@@ -248,6 +265,13 @@ grab_try = None
 # them in hand (loaded): fight; any other: get one, run from him meanwhile. Not swapped for the next one the arrow
 # shows (the logs: a shotgun with 4 shells swapped for a Double Barrel with 2, dead at the boss's third rise)
 marked_frames = {}
+# {(floor, frame): since when that kind lies under a fresh arrow, on end} - see MARK_SURE
+mark_since = {}
+# the floor of the last frame, the kind held last (at rest or firing), the boss's card seen close the last frame
+# - see PROVE_WITHIN
+last_scene = None
+last_held = None
+boss_card_was = None
 # (gun frame, enemy kind) - the gun didn't hurt him (see IMMUNE_SHOTS)
 useless = set()
 
@@ -313,6 +337,38 @@ def weapons_for_him(eyes, marks, fresh):
             )
         ]
     return spots
+
+
+def boss_needs(scene):
+    """The kinds that knocked down the boss whose floor this one's stairs lead to (see PROVE_WITHIN) - an empty
+    set: no boss up there, or none known."""
+    up = game.boss_floors["next"].get(scene)
+    return set(game.boss_floors["weapons"].get(up, [])) if up is not None else set()
+
+
+def for_boss_upstairs(eyes, you):
+    """Where the closest weapon for the boss upstairs lies (BRING_STEPS of the walk at most), or None: none needed
+    (one in hand with BOSS_SHOTS shots left) or none here. Not ours put down almost empty."""
+    need = boss_needs(eyes.scene)
+    held = held_frame(eyes.hand)
+    left = shots_left(eyes, held) if eyes.gun else None
+    if not need or (held in need and (left is None or left >= BOSS_SHOTS)):
+        return None
+    # the kinds for him that hold more than the one in hand has left
+    have = left if held in need else 0
+    kinds = {f for f in need if game.names.get(f, {}).get("ammo", math.inf) > have}
+    best, best_steps = None, BRING_STEPS + 1
+    for x, y, frame in eyes.floor_weapons:
+        if (
+            frame not in kinds
+            or any(math.dist((x, y), spot) < MARKED_NEAR for spot in eyes.out_of_reach)
+            or any(math.dist((x, y), spot) < GRAB_SAME for spot in eyes.low_guns)
+        ):
+            continue
+        steps = walk_steps(you, (x, y), eyes.blocked, BRING_STEPS)
+        if steps is not None and steps < best_steps:
+            best, best_steps = (x, y), steps
+    return best
 
 
 def shots_left(eyes, frame):
@@ -480,7 +536,25 @@ def decide(eyes, hands, now):
     an enemy behind a wall, the red arrow, the car, the stairs, a shown spot."""
     global hold_until, meeting, meeting_since, last_goals, last_hand, last_restart
     global stepped_on, stepped_at, grab_try, door_dodge, lure_card, lure_at
+    global last_scene, last_held, boss_card_was
     you = eyes.you
+    hands.spare = None
+    floors = game.boss_floors
+    if eyes.scene != last_scene:
+        # the stairs you stepped on just now led here (see NEXT_FLOOR_WITHIN)
+        if (
+            last_scene is not None
+            and eyes.scene is not None
+            and stepped_on == last_scene
+            and now - stepped_at < NEXT_FLOOR_WITHIN
+            and floors["next"].get(last_scene) != eyes.scene
+        ):
+            floors["next"][last_scene] = eyes.scene
+            save_bosses(floors)
+        last_scene = eyes.scene
+    held_now = held_frame(eyes.hand)
+    if held_now is not None:
+        last_held = held_now
     for xy in last_goals:
         if math.dist(xy, you) < TAKEN_NEAR and not any(
             math.dist(xy, goal) < SAME_GOAL for goal in eyes.goals
@@ -577,7 +651,34 @@ def decide(eyes, hands, now):
     boss_here = eyes.boss_floor == eyes.scene
     frame = gun_frame(eyes.hand, game.names) if eyes.gun else None
     harmless = loaded and (frame, eyes.target_kind) in useless
-    marks = marked_frames.setdefault(eyes.scene, set()) if boss_here else set()
+    # (the kinds that knocked him down before count from the start - see PROVE_WITHIN)
+    marks = (
+        marked_frames.setdefault(eyes.scene, set(floors["weapons"].get(eyes.scene, [])))
+        if boss_here
+        else set()
+    )
+    if eyes.boss_card is not None:
+        boss_card_was = (
+            eyes.boss_card
+            if eyes.boss_card in eyes.spots
+            and math.dist(eyes.spots[eyes.boss_card], you) < GUN_RANGE
+            else None
+        )
+    elif (
+        boss_here
+        and boss_card_was is not None
+        and hands.hit_who == boss_card_was
+        and now - hands.hit_at < PROVE_WITHIN
+        and last_held is not None
+    ):
+        # he fell from your hit: that kind hurts him (see PROVE_WITHIN)
+        boss_card_was = None
+        marks.add(last_held)
+        proven = floors["weapons"].setdefault(eyes.scene, [])
+        if last_held not in proven:
+            proven.append(last_held)
+            save_bosses(floors)
+            print(f"\nTHE BOSS FELL: {game.names[last_held]['name']} hurts him - kept")
     under_arrow = eyes.arrow is not None and any(
         math.dist((x, y), eyes.arrow) < MARKED_NEAR for x, y, f in eyes.floor_weapons
     )
@@ -588,6 +689,7 @@ def decide(eyes, hands, now):
         # the kind of the weapon each arrow is over - only the closest one to it: another lying by it isn't
         # marked (the logs: a pipe 40 from the arrow over a shotgun taken for marked too - the bot walked to the
         # pipe, the boss came)
+        under_now = set()
         for xy in eyes.arrows or ([eyes.arrow] if eyes.arrow is not None else []):
             if any(
                 floor == eyes.scene
@@ -606,7 +708,14 @@ def decide(eyes, hands, now):
                     >= MARK_CLEAR
                 )
             ):
-                marks.add(under[0][2])
+                under_now.add((eyes.scene, under[0][2]))
+        for key in under_now:
+            if now - mark_since.setdefault(key, now) >= MARK_SURE:
+                marks.add(key[1])
+        for key in set(mark_since) - under_now:
+            del mark_since[key]
+    elif boss_here:
+        mark_since.clear()
     if marks:
         # not one that proved it doesn't hurt him (see IMMUNE_SHOTS)
         armed = (
@@ -617,6 +726,10 @@ def decide(eyes, hands, now):
     else:
         # none shown yet: any gun - until it proves useless
         armed = loaded and not harmless
+    if boss_here and marks and not armed:
+        # the weapon in hand doesn't hurt him: no shot at him (act.py) - it only empties the gun (the logs: 30
+        # M16 bullets into him while running from him, 4 tries)
+        hands.spare = eyes.boss_card
     marked, lead = None, math.inf
     mine, his = {}, {}
     if boss_here and not armed:
@@ -678,6 +791,9 @@ def decide(eyes, hands, now):
             # logs: a golf club as 0x505, 0x501, 0x506: the bot didn't know it held one - no throw, it walked
             # at an M16 guy): the one the last grab press was for
             held = min(hands.grab_from[2], GUN_RANK - 1) or 1
+    if not eyes.still and held and held_frame(eyes.hand) in boss_needs(eyes.scene):
+        # the floor clear, a weapon for the boss upstairs in hand: keep it (see PROVE_WITHIN)
+        held = math.inf
     if held == 0:
         # empty hands: any weapon closer than the enemy - a gun even a bit further than the nearest one
         grab = choose_weapon(
@@ -1347,6 +1463,15 @@ def decide(eyes, hands, now):
         )
     # floor clear: go to GO! - but never to the stairs you came by, they lead back
     if eyes.stairs is not None and eyes.stairs != eyes.came_by:
+        # a boss upstairs: up with a weapon that knocked him down (see PROVE_WITHIN)
+        bring = for_boss_upstairs(eyes, you)
+        if bring is not None:
+            return Plan(
+                grab=bring,
+                goal=bring,
+                close_enough=GRAB_REACH,
+                text=f"TO A WEAPON FOR THE BOSS UPSTAIRS {math.dist(bring, you):3.0f} away",
+            )
         if math.dist(eyes.stairs, you) < STAIRS_ON and stepped_on != eyes.scene:
             stepped_on, stepped_at = eyes.scene, now
         return Plan(

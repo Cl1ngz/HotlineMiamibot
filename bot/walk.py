@@ -27,6 +27,10 @@ STRAIGHT = 32
 # (a bin, a car) - that cell is blocked for FORGET_AFTER (a dialogue stops you too, so not for ever)
 BUMP_AFTER = 0.4
 FORGET_AFTER = 8
+# ...a boss's floor with nobody standing (he lies): his last words hold you - act.py clicks them away at
+# STUCK_TAP_AFTER, a bump only after that (the logs: 3 cells "bumped" in a corridor while he talked, the way round
+# went through a door into a corner, he lay there unfinished)
+TALK_BUMP_AFTER = 1.0
 # the same cell bumped again on this floor (after it was forgotten, after a death): something solid the walls
 # don't know (a railing, a counter) - blocked this long, so the bot doesn't learn it again on every try
 SOLID_FOR = 120
@@ -297,6 +301,12 @@ def walk(plan, eyes, legs, now):
     # it went into solid.json and the arrow had no way any more (the logs: 11 solid cells round the arrow at
     # (261, 150), the bot went up the stairs without it, the floor above sent it back)
     # near the arrow, whatever the plan: a bump there is for now only, never solid.json
+    # (see TALK_BUMP_AFTER)
+    bump_after = (
+        TALK_BUMP_AFTER
+        if eyes.boss_floor == eyes.scene and not eyes.still
+        else BUMP_AFTER
+    )
     by_use = (plan.use and goal is not None and math.dist(goal, you) < USE_LOOK) or (
         eyes.arrow is not None and math.dist(eyes.arrow, you) < USE_LOOK
     )
@@ -314,7 +324,7 @@ def walk(plan, eyes, legs, now):
             you,
             now,
         )  # not pushing, or moving fine: count again
-    elif now - legs.pushed_since > BUMP_AFTER and settled and not frozen:
+    elif now - legs.pushed_since > bump_after and settled and not frozen:
         # that cell is blocked for a while - for long if we bumped into it before on this floor (not counted
         # right after you came: see SOLID_AFTER)
         spot = (eyes.scene, cell_of(point))
@@ -364,7 +374,7 @@ def walk(plan, eyes, legs, now):
     # going straight at the goal and not moving: the same, for the cell one step toward it
     if not straight or math.dist(you, legs.straight_from) > MOVED_A_BIT:
         legs.straight_from, legs.straight_since = you, now
-    elif now - legs.straight_since > BUMP_AFTER and settled and not frozen:
+    elif now - legs.straight_since > bump_after and settled and not frozen:
         far = math.dist(goal, you)
         step = (
             you[0] + (goal[0] - you[0]) / far * CELL,
