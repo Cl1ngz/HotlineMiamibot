@@ -1,3 +1,3 @@
 # Hotline Miami Bot
 
-todo
+currently not working
