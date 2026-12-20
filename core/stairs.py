@@ -25,6 +25,18 @@ def find_stairs(mem, records):
     return None
 
 
+def stairs_cards(mem, cards):
+    """The cards among cards that are stairs, GO! on or not - to follow ones past the usual shelf (bot/see.py)."""
+    found = []
+    for card in cards:
+        try:
+            if read_kind(mem, card, 0, 0x10) == STAIRS:
+                found.append(card)
+        except OSError:
+            continue  # junk / the floor is loading
+    return found
+
+
 def find_car(mem, records, cards):
     """(x, y) of the car when the chapter is done, or None (not done yet / no car on this floor).
     From the whole shelf: at the end of a level the car card is sometimes not in the table.

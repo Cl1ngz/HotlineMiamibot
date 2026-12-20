@@ -64,6 +64,10 @@ class Eyes:
     # the doors someone went through (open till the floor starts again), {box: when someone pushed it last}
     crossed: set = field(default_factory=set)
     pushed: dict = field(default_factory=dict)
+    # the glass panes set in walls, and the ones someone walked across: broken, or never glass (see.py
+    # update_doors) - walkable till the floor starts again
+    windows: list = field(default_factory=list)
+    broken: set = field(default_factory=set)
     # {box: [card, ...]} of the doors; {box: (hinge, end)} their planks as they stand, {box: angle} (see.py
     # update_doors - the doors whose card can't be read: guessed by the above); the planks as lines, to the pixel
     door_cards: dict = field(default_factory=dict)

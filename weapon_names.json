@@ -55,20 +55,111 @@
     "enemy": ["0x5e"]
   },
   "7": {
-    "name": "Gun 7 (name unknown)",
+    "name": "Silenced Pistol",
     "kind": "gun",
     "hand": "0x89",
     "fire": "0x8b",
     "enemy": ["0x8a"]
   },
+  "8": {
+    "name": "Katana",
+    "kind": "melee",
+    "hand": "0xA8",
+    "rank": 5
+  },
+  "9": {
+    "name": "Uzi",
+    "kind": "gun"
+  },
   "10": {
     "name": "Magnum",
     "kind": "gun"
+  },
+  "11": {
+    "name": "Scorpion",
+    "kind": "gun"
+  },
+  "12": {
+    "name": "MP5",
+    "kind": "gun"
+  },
+  "13": {
+    "name": "Pool Cue",
+    "kind": "melee",
+    "rank": 1
+  },
+  "14": {
+    "name": "Broken Pool Cue",
+    "kind": "melee",
+    "rank": 1
+  },
+  "15": {
+    "name": "Fire Axe",
+    "kind": "melee",
+    "rank": 1
+  },
+  "16": {
+    "name": "Nightstick",
+    "kind": "melee",
+    "rank": 1
+  },
+  "17": {
+    "name": "Crowbar",
+    "kind": "melee",
+    "rank": 1
   },
   "18": {
     "name": "Machete",
     "kind": "melee",
     "hand": "0x50D",
     "rank": 3
+  },
+  "19": {
+    "name": "Sledgehammer",
+    "kind": "melee",
+    "rank": 1
+  },
+  "20": {
+    "name": "Trophy",
+    "kind": "melee",
+    "rank": 1
+  },
+  "22": {
+    "name": "Frying Pan",
+    "kind": "melee",
+    "rank": 1
+  },
+  "24": {
+    "name": "Pot",
+    "kind": "melee",
+    "rank": 1
+  },
+  "27": {
+    "name": "Scissors",
+    "kind": "melee",
+    "rank": 1
+  },
+  "28": {
+    "name": "Bottle",
+    "kind": "melee",
+    "hand": "0xA2",
+    "rank": 1
+  },
+  "29": {
+    "name": "Can",
+    "kind": "throw"
+  },
+  "30": {
+    "name": "Brick",
+    "kind": "melee",
+    "rank": 1
+  },
+  "31": {
+    "name": "Ninja Star",
+    "kind": "throw"
+  },
+  "34": {
+    "name": "Throwing Knife",
+    "kind": "throw"
   }
 }

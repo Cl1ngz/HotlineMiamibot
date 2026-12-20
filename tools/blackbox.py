@@ -67,7 +67,7 @@ from core.memory import (
 from core.path import blocked_cells
 from core.scenes import load_doors, scene_id
 from core.shelf import Shelf
-from core.stairs import find_car, find_stairs
+from core.stairs import find_car, find_stairs, stairs_cards
 from core.walls import (
     box_cards,
     box_lines,
@@ -445,6 +445,7 @@ last_sample = None  # --changes
 last_bot = ""  # the bot's last status, without its numbers
 far_cards = set()  # enemies found past the usual shelf (see WIDE)
 far_items = []  # weapons and goals found there (see bot/see.py far_items)
+far_stairs = []  # and the stairs (see bot/see.py far_stairs)
 next_wide = 0
 last_path = [None, -math.inf]  # (its end, its first points), when told - see PATH_AHEAD
 last_learned = []  # the bumped cells last told
@@ -496,6 +497,7 @@ try:
                         c for c in wide_cards if any(matches(mem, c, *r) for r in rules)
                     )
                     far_items[:] = item_cards(mem, wide_cards)
+                    far_stairs[:] = stairs_cards(mem, wide_cards)
                 else:
                     far_items[:] = item_cards(mem, far_items)
                 far_cards.difference_update(
@@ -592,7 +594,7 @@ try:
                         arrows_told += new
                 if "items" in what:
                     stairs, car = (
-                        find_stairs(mem, records),
+                        find_stairs(mem, records) or find_stairs(mem, far_stairs),
                         find_car(mem, records, shelf),
                     )
                     if stairs != items["stairs"] or car != items["car"]:

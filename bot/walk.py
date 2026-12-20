@@ -61,6 +61,10 @@ PAUSED = 0.3
 # (the logs: 25 s stuck in a doorway, two real doors saved as fake, then no way to the last guy). Standing
 # with no key held doesn't count (the logs: 2 s standing, then every push at once "frozen" - 7 s at a wall)
 FROZEN_FOR = 1.5
+# ...but still not moving after WEDGED: no hold - what act() clicks didn't free you, something the walls don't
+# know is in the way (the logs, level 4: 22 s pushing A W into the bed by the girl, "frozen", the way round its
+# other side never tried). Bumps are learned again then - for a while only: no solid.json, no door try
+WEDGED = 4.0
 # just arrived and nobody to fight: stand this long - the new floor's walls aren't read yet, a way found with the
 # last floor's walls goes anywhere (the logs: out of the metro onto the street, the way to the dumpster worked out
 # with the metro's walls - the bot walked off the street into the empty dark, bumped there for a minute)
@@ -138,7 +142,8 @@ def walk(plan, eyes, legs, now):
     )
     if math.dist(you, legs.still_from) > MOVED_A_BIT or not legs.held:
         legs.still_from, legs.still_since = you, now
-    frozen = now - legs.still_since > FROZEN_FOR
+    frozen = FROZEN_FOR < now - legs.still_since <= WEDGED
+    wedged = now - legs.still_since > WEDGED
     keys = set()
     if now - eyes.arrived_at < ARRIVAL_STILL and eyes.target is None:
         goal = None  # (see ARRIVAL_STILL) - no way searched now, nothing marked "no way" either
@@ -332,12 +337,18 @@ def walk(plan, eyes, legs, now):
             math.dist(you, legs.back_from) > SOLID_WALKED
             and math.dist(you, legs.arrived_from) > SOLID_WALKED
         )
-        if now - max(legs.arrived_at, legs.back_at) > SOLID_AFTER or walked_off:
+        if not wedged and (
+            now - max(legs.arrived_at, legs.back_at) > SOLID_AFTER or walked_off
+        ):
             legs.bumps[spot] = legs.bumps.get(spot, 0) + 1
         legs.learned[cell_of(point)] = now + (
             FORGET_AFTER if legs.bumps.get(spot, 0) <= 1 else SOLID_FOR
         )
-        if cell_of(point) in eyes.blocked and eyes.scene not in game.trust_full:
+        if (
+            not wedged
+            and cell_of(point) in eyes.blocked
+            and eyes.scene not in game.trust_full
+        ):
             # a box the full map knew: on this floor that map is right, the shortcut past the furniture isn't
             # (the logs: in the flat, 6 bumps in a row along a counter, one cell at a time) - saved for next time
             game.trust_full.add(eyes.scene)
@@ -346,6 +357,7 @@ def walk(plan, eyes, legs, now):
         cell = list(cell_of(point))
         if (
             legs.bumps.get(spot, 0) >= SOLID_SAVE
+            and not wedged
             and door is None
             and not by_use
             and cell not in game.solid.get(eyes.scene, [])
@@ -355,7 +367,7 @@ def walk(plan, eyes, legs, now):
             print(f"\nSOLID at {point} - remembered for this floor ({eyes.scene})")
         # not by its end: there a real door doesn't open either (by the hinge) - the logs: 3 real doors on
         # one floor saved as fake, the way to an M16 guy cut off, 20 s walking about on the wrong side
-        if door is not None and not by_door_end(you, door):
+        if door is not None and not wedged and not by_door_end(you, door):
             tried = (
                 eyes.scene,
                 door,

@@ -11,7 +11,7 @@ from core.memory import X_OFF, Y_OFF, read_double, read_kind, table_cards, where
 from core.path import CELL, area_of, blocked_cells, cell_of, walk_steps
 from core.scenes import line_key, save_doors, save_see, scene_id
 from core.shelf import Shelf
-from core.stairs import find_car, find_stairs
+from core.stairs import find_car, find_stairs, stairs_cards
 from core.walls import (
     DOOR_ANGLE,
     WALL,
@@ -106,7 +106,9 @@ STEP = 0.5  # you moved more than this since the last frame (an enemy: since the
 # door, you further: the open door's leaf sticks out of the doorway that far (its box stays where it's shut, the
 # leaf isn't known) - not closer than DOOR_LEAF_FROM (act.py's SURE_SHOT: there the shell gets him anyway).
 # Not an M16: its next bullet comes at once (the logs: holding fire at a knife guy coming through a door
-# 70 -> 31 away - dead twice). A gunman: only a SHUT door stops the shot - through an open one he shoots you too
+# 70 -> 31 away - dead twice). A gunman: only a SHUT door stops the shot - through an open one he shoots you too.
+# One who sees you: only the plank itself, not grown - his shot comes the same way past it (the logs, level 5: a
+# Double Barrel and an M16 guy coming through a door 57 -> 32 away, the shotgun held all along - shot)
 DOOR_EDGE = 6
 DOOR_HOLD = 0.3
 DOOR_LEAF = 32
@@ -177,6 +179,8 @@ wide_at = {"enemies": 0.0, "car": 0.0}
 # 110 away never seen, the bot hid from the gunmen 57 s with a knife, went for the ones it knew - by them)
 wide_seen = {"cards": [], "at": -math.inf}
 far_items = {"cards": [], "at": -math.inf}
+# ...and the stairs in it (see the WIDE look for the car)
+far_stairs = {"cards": []}
 # how many "glass" lay in the open last time (printed when it changes)
 loose = {"count": 0}
 
@@ -267,11 +271,16 @@ def door_shot(eyes, now):
     xy = eyes.spots[eyes.target]
     gunman = eyes.target in eyes.shooters
     spread = gun_range(eyes.hand, game.names, math.inf) < math.inf
+    sees_you = eyes.target in eyes.gunmen
     fake = game.fake_doors.get(eyes.scene, [])
     # the doors whose plank is read: does the shot pass by it (a spread gun's shell by DOOR_EDGE too - not from
     # right by it: every line from you would)
     for leaf in eyes.leaves.values():
-        grow = DOOR_EDGE if spread and point_to_line(eyes.you, *leaf) > DOOR_EDGE else 0
+        grow = (
+            DOOR_EDGE
+            if spread and not sees_you and point_to_line(eyes.you, *leaf) > DOOR_EDGE
+            else 0
+        )
         if leaf_near(eyes.you, xy, leaf, LEAF_HALF + grow):
             return True
     if not spread and not gunman:
@@ -441,6 +450,14 @@ def update_doors(eyes, now, shelf):
         if box not in eyes.crossed and any(went_through(a, b, box) for a, b in steps):
             eyes.crossed.add(box)
             eyes.pushed[box] = now
+    # a glass pane someone walked across: broken, or never glass - walkable, the walls again at the next scan
+    # (the logs, level 2: the bot walked through the "window" at (8, 291) to the arrow, then went to the car the
+    # long way round it - 102 steps into a corner of trash bags, 18 s)
+    for pane in eyes.windows:
+        if pane not in eyes.broken and any(went_through(a, b, pane) for a, b in steps):
+            eyes.broken.add(pane)
+            eyes.next_walls = now
+            print(f"\nWALKED THROUGH the glass at {pane} - no glass, walkable")
     shut = [
         box
         for box in eyes.doors
@@ -519,6 +536,7 @@ def see(eyes, now):
                 eyes.opened = {}
                 eyes.crossed = set()
                 eyes.pushed = {}
+                eyes.broken = set()
                 eyes.out_of_reach = []
                 eyes.arrow = None  # the last floor's arrow
                 eyes.arrows = []
@@ -541,6 +559,9 @@ def see(eyes, now):
                 print(
                     f"\n{loose['count']} of {len(panes)} glass panes lie in the open - not glass"
                 )
+            # ...nor one someone walked across (see update_doors)
+            eyes.windows = windows
+            windows = [pane for pane in windows if pane not in eyes.broken]
             # what the gunmen can't see through: the walls - and the shut doors, added below every frame. Not the
             # glass: they shoot through it like you (the logs, level 3: the only gunmen within 250 saw the bot
             # through the "yellow walls" - glass by its 8 px - and shot it, the bot thought it was hidden).
@@ -593,9 +614,19 @@ def see(eyes, now):
     if now >= eyes.next_items or car_soon:
         records = shelf.records
         items_from = time.perf_counter()
+        # nobody left: the car can lie further than the usual shelf (after a restart too) - look WIDE. The
+        # stairs too: their cards from that look are followed between the looks (the logs, level 5: GO! on stairs
+        # ~190 away at the floor's end, not in the usual shelf - the bot stood "no enemy in sight" till F9)
+        wide = not eyes.still and (now >= wide_at["car"] or car_soon)
+        if wide:
+            wide_at["car"] = now + WIDE_EVERY
+            wide_seen.update(cards=shelf_cards(shelf, records, WIDE), at=now)
+            far_stairs["cards"] = stairs_cards(shelf, wide_seen["cards"])
         # stairs lit right after you came, right next to you = the ones you came by; when they go off and
         # light up again, the floor is done
         stairs = find_stairs(shelf, records)
+        if stairs is None and not eyes.still:
+            stairs = find_stairs(shelf, far_stairs["cards"])
         if (
             stairs is not None
             and now - eyes.arrived_at < ARRIVAL_TIME
@@ -605,11 +636,6 @@ def see(eyes, now):
         if stairs is None:
             eyes.came_by = None
         eyes.stairs = stairs
-        # nobody left: the car can lie further than the usual shelf (after a restart too) - look WIDE
-        wide = not eyes.still and (now >= wide_at["car"] or car_soon)
-        if wide:
-            wide_at["car"] = now + WIDE_EVERY
-            wide_seen.update(cards=shelf_cards(shelf, records, WIDE), at=now)
         car = find_car(shelf, records, wide_seen["cards"] if wide else shelf.cards)
         # one past the usual shelf stays known between the WIDE looks (pause() forgets it)
         if car is not None or wide or eyes.still:
@@ -663,6 +689,7 @@ def see(eyes, now):
         eyes.opened = {}
         eyes.crossed = set()
         eyes.pushed = {}
+        eyes.broken = set()
         eyes.arrow = None
         eyes.arrows = []
         # ...or another floor with no pause (out of the metro to the street): its walls again in a moment - not
