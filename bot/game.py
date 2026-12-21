@@ -10,6 +10,7 @@ from core.enemies import find_aim, find_me_card, load_boss_rules, load_rules
 from core.hands import find_button, find_look
 from core.memory import attach, open_rw
 from core.scenes import (
+    load_bombs,
     load_bosses,
     load_doors,
     load_scenes,
@@ -17,6 +18,7 @@ from core.scenes import (
     load_solid,
     load_trust,
 )
+from core.stairs import load_exits
 from core.weapons import load_names
 
 # at the start wait this long for the crosshair (find_look picks the look chain by it)
@@ -40,6 +42,10 @@ solid = None
 seethrough = None
 # the weapons that knocked each boss down, and which floor the stairs lead to (decide.py learns them)
 boss_floors = None
+# floor name -> the doors with a bomb wired to them (see.py learns them)
+bombs = None
+# the +0x10 kinds of the ways out that light up like the stairs (exits.json - core/stairs.py)
+exits = None
 # the red arrow: a little search every frame (core/arrow.py)
 watch = None
 
@@ -58,6 +64,8 @@ def load():
         solid, \
         seethrough, \
         boss_floors, \
+        bombs, \
+        exits, \
         watch
     mem, regions, _static_regions = attach()
     mem_rw = open_rw()
@@ -70,6 +78,8 @@ def load():
     solid = load_solid()
     seethrough = load_see()
     boss_floors = load_bosses()
+    bombs = load_bombs()
+    exits = load_exits()
     watch = ArrowWatch(mem, regions)
     if not rules:
         raise SystemExit(

@@ -100,6 +100,11 @@ GRAZE_STEP = 2
 GRAZE_WAIT = 0.25
 GRAZE_NEAR = 40
 GRAZE_RUSH = 60
+# a bomb door (decide.py bomb_plan): aimed at for BOMB_AIM, then a shot - the next one BOMB_AGAIN later at the
+# soonest, the walls read again BOMB_SEEN after it (the doors gone = it blew up - see.py blasted)
+BOMB_AIM = 0.1
+BOMB_AGAIN = 1.0
+BOMB_SEEN = 0.3
 # the game executes on the PRESS of SPACE, not while held - so short taps, often (the enemy can be
 # finished ~0.4 s after he falls, a tap comes within EXEC_EVERY)
 EXEC_TAP = 0.05
@@ -308,13 +313,35 @@ def let_go(hands, now):
         hands.right_up_at = None
 
 
+def shoot_bomb(plan, eyes, hands, now):
+    """Aim at the bomb door decide() wants shot, and shoot it once aimed (see BOMB_AIM)."""
+    look_at(game.mem, game.mem_rw, plan.shoot)
+    if hands.aimed != plan.shoot:
+        hands.aimed, hands.aimed_since = plan.shoot, now
+    elif (
+        now - hands.aimed_since >= BOMB_AIM
+        and now - hands.bomb_shot_at >= BOMB_AGAIN
+        and hands.release_at is None
+        and now >= hands.next_swing
+        and (now >= hands.ready_at or eyes.hand == hands.at_rest)
+    ):
+        press_left(game.mem, game.mem_rw)
+        hands.rest_hand = eyes.hand
+        hands.release_at = now + GUN_WAIT
+        hands.bomb_shot_at = now
+        hands.bomb_shots[plan.shoot] = hands.bomb_shots.get(plan.shoot, 0) + 1
+        eyes.next_walls = min(eyes.next_walls, now + BOMB_SEEN)
+
+
 def act(plan, eyes, hands, now):
     """The buttons: aim at the target and hit him, right click what the plan wants to grab."""
     swing_started(hands, eyes, now)
     if eyes.hand != hands.hand_seen:
         hands.hand_seen, hands.hand_since = eyes.hand, now
     throw_shown(hands, eyes, now)
-    if eyes.target is not None:
+    if plan.shoot is not None:
+        shoot_bomb(plan, eyes, hands, now)
+    elif eyes.target is not None:
         xy = eyes.spots[eyes.target]
         look_at(game.mem, game.mem_rw, xy)
         far = math.dist(xy, eyes.you)

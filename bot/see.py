@@ -8,8 +8,8 @@ from core import lockon
 from core.danger import SEES, cuts, line_rows, seen_cells, sees
 from core.enemies import find_me_card, is_enemy, matches, shelf_cards
 from core.memory import X_OFF, Y_OFF, read_double, read_kind, table_cards, where
-from core.path import CELL, area_of, blocked_cells, cell_of, walk_steps
-from core.scenes import line_key, save_doors, save_see, scene_id
+from core.path import CELL, HALF, area_of, blocked_cells, cell_of, middle, walk_steps
+from core.scenes import line_key, save_bombs, save_doors, save_see, scene_id
 from core.shelf import Shelf
 from core.stairs import find_car, find_stairs, stairs_cards
 from core.walls import (
@@ -23,6 +23,7 @@ from core.walls import (
     door_cards,
     door_leaf,
     leaf_near,
+    plank_pictures,
     pane_lines,
     point_to_line,
     real_walls,
@@ -137,6 +138,20 @@ DROP_SURE = 1.0
 DEATH_GAP = 0.5
 SEE_LEARN = 2
 MELEE_NEAR = 48
+# a bomb wired to doors: one opens (walking past it is enough) - the room behind blows up, and you with it. Seen
+# as doors (and a wall piece or two - BLAST_MOST in all) gone from the floor, nothing new on it, while you lie dead
+# BLAST_NEAR from one of them at most (gone BLAST_HIDDEN to BLAST_DEATH: the blast, not the restart after it) -
+# or with a known one among them. They go into bombs.json, and the floor keeps its name (other walls = another
+# name = a new floor for the bot). The logs, level 5: past a wired door 9 away - the room blew up, the bot too
+BLAST_MOST = 8
+BLAST_NEAR = 24
+BLAST_HIDDEN = 0.05
+BLAST_DEATH = 1.0
+# ...a bomb door standing: the ways keep this much further from it than from a wall. Its picture is learned too
+# (for any floor - not one another door left standing has), and a plank where bombs.json has one on this floor
+# is one, whatever its box (BOMB_SAME: after a restart those doors stood ajar - read as glass)
+BOMB_ROOM = 8
+BOMB_SAME = 4
 # the target this close to a door's box is in its doorway; walking at you faster than COMING (px/s) he comes
 IN_DOORWAY = 16
 COMING = 30
@@ -181,6 +196,8 @@ wide_seen = {"cards": [], "at": -math.inf}
 far_items = {"cards": [], "at": -math.inf}
 # ...and the stairs in it (see the WIDE look for the car)
 far_stairs = {"cards": []}
+# {floor name after a blast: before it} - a bomb took a piece of the floor, it's the same floor (see BLAST_MOST)
+blown = {}
 # how many "glass" lay in the open last time (printed when it changes)
 loose = {"count": 0}
 
@@ -240,9 +257,13 @@ def sort_weapons(eyes, floor, now):
             and info.get("hand")
             and not any(math.dist((x, y), xy) < SAME_SPOT for xy in eyes.empty_guns)
         ):
-            # ours, almost empty: better than nothing, worse than any other gun (no swapping back and forth)
+            # ours, almost empty: better than nothing, worse than any other gun (no swapping back and forth).
+            # A bomb door standing: a spread gun is better than any other (decide.py BOMB_SAFE)
             low = any(math.dist((x, y), xy) < SAME_SPOT for xy in eyes.low_guns)
-            eyes.weapons.append((x, y, GUN_RANK - 1 if low else GUN_RANK))
+            rank = GUN_RANK - 1 if low else GUN_RANK
+            if eyes.bombs and not low and info.get("range"):
+                rank = GUN_RANK + 1
+            eyes.weapons.append((x, y, rank))
             eyes.floor_weapons.append((x, y, frame))
 
 
@@ -352,6 +373,55 @@ def learn_killer(eyes):
         f"\nSHOT THROUGH {[line_key(line) for line in hit]} by the gunman at {near[0]} "
         f"- {max(lines[line_key(line)] for line in hit)} of {SEE_LEARN} deaths, floor {scene}"
     )
+
+
+def rounded(box):
+    """A box as bombs.json keeps it: whole numbers, a list."""
+    return [round(v) for v in box]
+
+
+def is_bomb(box, picture, known):
+    """Is this plank a bomb door - its picture is one's, or bombs.json has one where it stands (see BOMB_SAME)?"""
+    if hex(picture) in game.bombs["pictures"]:
+        return True
+    return any(
+        box_far(((left + right) / 2, (top + bottom) / 2), box) < BOMB_SAME
+        for left, top, right, bottom in known
+    )
+
+
+def blasted(eyes, walls, pics, now):
+    """Did a bomb on this floor just go off (see BLAST_MOST)? Then the doors it took are bomb doors (bombs.json)."""
+    boxes = {box for xy, box in walls}
+    gone = set(eyes.plank_pics) - set(pics)
+    if (
+        not gone
+        or not eyes.wall_boxes
+        or boxes - eyes.wall_boxes
+        or set(pics) - set(eyes.plank_pics)
+        or len(gone) + len(eyes.wall_boxes - boxes) > BLAST_MOST
+    ):
+        return False
+    known = game.bombs["floors"].get(eyes.scene, [])
+    bombs = [box for box in gone if is_bomb(box, eyes.plank_pics[box], known)]
+    doors = [box for box in gone if box in eyes.doors]
+    by_you = BLAST_HIDDEN < now - eyes.you_seen_at < BLAST_DEATH and any(
+        box_far(eyes.you, box) < BLAST_NEAR for box in doors
+    )
+    if not bombs and not by_you:
+        return False
+    # the doors it took (not the glass it broke): their boxes here, their pictures everywhere - unless a door left
+    # standing has that picture (a plain door's - the blast took one by chance)
+    took = set(bombs) | set(doors)
+    new = [rounded(box) for box in took if rounded(box) not in known]
+    standing = {hex(picture) for picture in pics.values()}
+    pictures = {hex(eyes.plank_pics[box]) for box in took} - standing
+    if new or pictures - set(game.bombs["pictures"]):
+        game.bombs["floors"].setdefault(eyes.scene, []).extend(new)
+        game.bombs["pictures"] = sorted(set(game.bombs["pictures"]) | pictures)
+        save_bombs(game.bombs)
+    print(f"\nBOOM: {sorted(map(rounded, took))} blown away, floor {eyes.scene}")
+    return True
 
 
 def exec_ok(eyes, shelf):
@@ -527,6 +597,12 @@ def see(eyes, now):
             # every wall and sofa once, as (xy, box) - a new floor name = you just came
             walls = real_walls(shelf, records, eyes.box_cards)
             scene = scene_id(walls)
+            doors = door_boxes(shelf, eyes.box_cards)
+            pics = plank_pictures(shelf, eyes.box_cards)
+            if blasted(eyes, walls, pics, now):
+                # the same floor, a bomb took a piece of it: its name stays (see BLAST_MOST)
+                blown[scene] = eyes.scene
+            scene = blown.get(scene, scene)
             if scene != eyes.scene:
                 eyes.arrived_at = now
                 eyes.start_due = True
@@ -547,7 +623,12 @@ def see(eyes, now):
             eyes.lines = box_lines(walls)
             eyes.shot_boxes = shot_boxes(walls)
             eyes.area = area_of([xy for xy, box in walls])  # the box the ways stay in
-            eyes.doors = door_boxes(shelf, eyes.box_cards)
+            eyes.doors = doors
+            eyes.plank_pics = pics
+            eyes.wall_boxes = {box for xy, box in walls}
+            # the bomb doors still standing (see BLAST_MOST)
+            known = game.bombs["floors"].get(scene, [])
+            eyes.bombs = [box for box, pic in pics.items() if is_bomb(box, pic, known)]
             eyes.door_cards = door_cards(shelf, eyes.box_cards)
             # glass only where it's set in a wall: the white lines on the metro street have a pane's shape but
             # lie in the open - as glass they cut the street, the way to the car went round into a wall (the logs)
@@ -575,13 +656,36 @@ def see(eyes, now):
             if sorted(sight_lines) != sorted(eyes.sight_lines):
                 eyes.sight_lines = sight_lines
                 eyes.shut = None  # the lines again below, with these walls
+            # (a bomb door bigger: walking past it opens it - see BOMB_ROOM)
+            bomb_boxes = [
+                (
+                    box[0] - BOMB_ROOM,
+                    box[1] - BOMB_ROOM,
+                    box[2] + BOMB_ROOM,
+                    box[3] + BOMB_ROOM,
+                )
+                for box in eyes.bombs
+            ]
             boxes = (
                 [box for xy, box in walls]
                 + windows
                 + [tuple(box) for box in game.fake_doors.get(scene, [])]
+                + bomb_boxes
             )
-            # + the cells the bot bumped into twice here, any run (solid.json): furniture the map doesn't know
-            solid = {tuple(cell) for cell in game.solid.get(scene, [])}
+            # + the cells the bot bumped into twice here, any run (solid.json): furniture the map doesn't know.
+            # Not one in a doorway: a door that didn't open then taught it - one that never opens is a fake door
+            # (the logs, level 5: (38, 21) in the door to the exit's room - the way went round into a counter,
+            # 20 s of bumps, the exit never reached)
+            fake = game.fake_doors.get(scene, [])
+            solid = {
+                tuple(cell)
+                for cell in game.solid.get(scene, [])
+                if not any(
+                    box_far(middle(tuple(cell)), box) < HALF
+                    for box in doors
+                    if list(box) not in fake
+                )
+            }
             eyes.box_blocked = blocked_cells(boxes)
             blocked = eyes.box_blocked | solid
             # only the wall pieces and the fake doors: walk() tries it when there's no other way. The furniture
@@ -592,6 +696,7 @@ def see(eyes, now):
                 blocked_cells(
                     [box for xy, box in walls if xy in pieces]
                     + [tuple(box) for box in game.fake_doors.get(scene, [])]
+                    + bomb_boxes
                 )
                 | solid
             )
@@ -621,12 +726,12 @@ def see(eyes, now):
         if wide:
             wide_at["car"] = now + WIDE_EVERY
             wide_seen.update(cards=shelf_cards(shelf, records, WIDE), at=now)
-            far_stairs["cards"] = stairs_cards(shelf, wide_seen["cards"])
+            far_stairs["cards"] = stairs_cards(shelf, wide_seen["cards"], game.exits)
         # stairs lit right after you came, right next to you = the ones you came by; when they go off and
-        # light up again, the floor is done
-        stairs = find_stairs(shelf, records)
+        # light up again, the floor is done (and the other ways out - core/stairs.py EXITS_FILE)
+        stairs = find_stairs(shelf, records, game.exits)
         if stairs is None and not eyes.still:
-            stairs = find_stairs(shelf, far_stairs["cards"])
+            stairs = find_stairs(shelf, far_stairs["cards"], game.exits)
         if (
             stairs is not None
             and now - eyes.arrived_at < ARRIVAL_TIME

@@ -67,12 +67,14 @@ from core.memory import (
 from core.path import blocked_cells
 from core.scenes import load_doors, scene_id
 from core.shelf import Shelf
-from core.stairs import find_car, find_stairs, stairs_cards
+from core.stairs import find_car, find_stairs, load_exits, stairs_cards
 from core.walls import (
+    WALL,
     box_cards,
     box_lines,
     can_see,
     door_boxes,
+    read_box,
     real_walls,
     wall_pieces,
     window_boxes,
@@ -183,6 +185,15 @@ DROP_NEAR, DROP_TIME = 40, 1.5
 # the enemies past the usual 64 cards round the table: looked for this many places both ways, this often
 WIDE = 1024
 WIDE_EVERY = 1.0
+# you went hidden (dead?): every card AROUND_DEATH round your last spot (not a wall, not you), the nearest
+# AROUND_MOST - what shot you when the enemy rules don't know him (level 5's second floor: shot twice, the
+# overlay "enemies 0")
+AROUND_DEATH = 300
+AROUND_MOST = 30
+# the cards WIDE around the table whose +0x90 went 0 -> 1 since the last look (not the enemies): what lights up
+# when a floor is done - the stairs do (GO!), level 5's exit doesn't look like them (the bot stood by it). At
+# most LIT_MOST at once (more: a new floor's cards, not something lighting up)
+LIT_MOST = 6
 # the bot's way (bot/share.py path): told when its end moves, or its first PATH_AHEAD points change - not more often
 # than PATH_AGAIN for the same end; PATH_SHOWN points of it in the line
 PATH_AHEAD = 3
@@ -220,11 +231,63 @@ hands.find_look(mem, find_aim(mem))
 hands.find_button(mem)
 rules = load_rules()
 names = load_names()
+exits = load_exits()  # the ways out besides the stairs (core/stairs.py EXITS_FILE)
 # the red arrow over what to take / use (the marked weapon after level 4's cutscene): all memory once (~0.5 s),
 # then a piece every slow look, and all again on every new floor
 watch = ArrowWatch(mem, regions)
 watch.search_all()
 started = time.monotonic()
+
+
+# the numbers of a box card that may tell a door with a bomb wired to it (level 5) from the rest: the layer,
+# +0x10, the folder's picture, +0x90, +0xA0 - (where, offset) as core/memory.py read_kind takes them
+ODD_NUMBERS = ((0, 0x14), (0, 0x10), (1, 0x10), (0, 0x90), (0, 0xA0))
+
+
+def odd_boxes(mem, cards):
+    """Every box card but a plain wall piece (8 x 32): doors, glass, sofas, odd pieces - [box, ODD_NUMBERS]."""
+    found = []
+    for card in cards:
+        try:
+            layer = read_kind(mem, card, 0, 0x14)
+            xy = (read_double(mem, card + X_OFF), read_double(mem, card + Y_OFF))
+            box = read_box(mem, card, xy)
+            if layer == WALL and sorted((box[2] - box[0], box[3] - box[1])) == [8, 32]:
+                continue
+            numbers = [read_kind(mem, card, where, at) for where, at in ODD_NUMBERS]
+        except OSError:
+            continue
+        found.append([[round(v) for v in box]] + [hex(n) for n in numbers])
+    return found
+
+
+def around(mem, cards, you):
+    """The cards round your spot (see AROUND_DEATH), the nearest first: where, how far, their numbers."""
+    found = []
+    for card in cards:
+        try:
+            xy = (read_double(mem, card + X_OFF), read_double(mem, card + Y_OFF))
+            far = math.dist(xy, you)
+            layer = read_kind(mem, card, 0, 0x14)
+            if far > AROUND_DEATH or layer in (WALL_LAYER, ME_LAYER, AIM_LAYER):
+                continue
+            numbers = [
+                hex(read_kind(mem, card, where, at)) for where, at in ODD_NUMBERS
+            ]
+        except OSError:
+            continue
+        found.append((far, f"({xy[0]:.0f},{xy[1]:.0f}) {far:.0f} {'/'.join(numbers)}"))
+    return [text for far, text in sorted(found)[:AROUND_MOST]]
+
+
+def lit_card(mem, card):
+    """A card that lit up (see LIT_MOST) as the log tells it: where, and its numbers."""
+    try:
+        x, y = read_double(mem, card + X_OFF), read_double(mem, card + Y_OFF)
+        numbers = [hex(read_kind(mem, card, where, at)) for where, at in ODD_NUMBERS]
+    except OSError:
+        return hex(card)
+    return f"{hex(card)} ({x:.0f},{y:.0f}) {'/'.join(numbers)}"
 
 
 def notify(text):
@@ -446,6 +509,8 @@ last_bot = ""  # the bot's last status, without its numbers
 far_cards = set()  # enemies found past the usual shelf (see WIDE)
 far_items = []  # weapons and goals found there (see bot/see.py far_items)
 far_stairs = []  # and the stairs (see bot/see.py far_stairs)
+lit_before = {}  # {card: +0x90} at the last WIDE look (see LIT_MOST)
+wide_last = []  # the cards of the last WIDE look (see AROUND_DEATH)
 next_wide = 0
 last_path = [None, -math.inf]  # (its end, its first points), when told - see PATH_AHEAD
 last_learned = []  # the bumped cells last told
@@ -497,7 +562,24 @@ try:
                         c for c in wide_cards if any(matches(mem, c, *r) for r in rules)
                     )
                     far_items[:] = item_cards(mem, wide_cards)
-                    far_stairs[:] = stairs_cards(mem, wide_cards)
+                    far_stairs[:] = stairs_cards(mem, wide_cards, exits)
+                    lit_now = {}
+                    for c in wide_cards:
+                        try:
+                            lit_now[c] = read_kind(mem, c, 0, 0x90)
+                        except OSError:
+                            continue
+                    lit = [
+                        c
+                        for c, value in lit_now.items()
+                        if value == 1 and lit_before.get(c) == 0 and c not in far_cards
+                    ]
+                    if lit and len(lit) <= LIT_MOST:
+                        events.append(
+                            "lit up: " + " ".join(lit_card(mem, c) for c in lit)
+                        )
+                    lit_before = lit_now
+                    wide_last[:] = wide_cards
                 else:
                     far_items[:] = item_cards(mem, far_items)
                 far_cards.difference_update(
@@ -594,7 +676,8 @@ try:
                         arrows_told += new
                 if "items" in what:
                     stairs, car = (
-                        find_stairs(mem, records) or find_stairs(mem, far_stairs),
+                        find_stairs(mem, records, exits)
+                        or find_stairs(mem, far_stairs, exits),
                         find_car(mem, records, shelf),
                     )
                     if stairs != items["stairs"] or car != items["car"]:
@@ -712,6 +795,7 @@ try:
                                         [round(v) for v in box]
                                         for box in window_boxes(mem, found)
                                     ],
+                                    "cards": odd_boxes(mem, found),
                                 },
                                 separators=(",", ":"),
                             )
@@ -739,7 +823,8 @@ try:
             events.append(
                 f"bot map: floor {bot_map['scene']}, {len(bot_map['walls'])} boxes, {len(bot_map['doors'])} doors, "
                 f"{len(bot_map['windows'])} glass, {len(bot_map['fake'])} fake doors, "
-                f"{len(bot_map['solid'])} solid cells, {len(bot_map['through'])} see-through lines"
+                f"{len(bot_map['solid'])} solid cells, {len(bot_map['through'])} see-through lines, "
+                f"{len(bot_map.get('bombs', []))} bomb doors"
             )
             events.append("botmap " + json.dumps(bot_map, separators=(",", ":")))
         bot_kind = re.sub(r"[-\d.]+", "#", bot_text) if bot_text else None
@@ -813,6 +898,11 @@ try:
                     events.append(
                         "you're hidden (dead / loading / sitting on an enemy)"
                     )
+                    if last_you is not None:
+                        cards = set(wide_last) | set(mem.cards if records else [])
+                        events.append(
+                            "around you: " + " | ".join(around(mem, cards, last_you))
+                        )
             if "R" in held:
                 r_hidden = True
             if not dead_seen and last_you is not None and now >= next_dead:

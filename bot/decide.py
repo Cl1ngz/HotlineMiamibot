@@ -5,8 +5,15 @@ import math
 from core.danger import SEES, corner, cover, line_rows, seen_cells, sees
 from core.path import CELL, cell_of, cost_map, middle, steps_map, steps_to, walk_steps
 from core.scenes import save_bosses
-from core.walls import box_far, can_see, pane_lines
-from core.weapons import choose_weapon, gun_frame, held_rank, low_ammo, pictures
+from core.walls import box_far, can_see, crosses_box, pane_lines
+from core.weapons import (
+    choose_weapon,
+    gun_frame,
+    gun_range,
+    held_rank,
+    low_ammo,
+    pictures,
+)
 
 from . import game
 from .act import GRAB_STUCK, reach_of
@@ -87,6 +94,11 @@ BLOCK_FOR = 20.0
 HIDE_AGAIN = 1.0
 # hiding from a gunman who walks at you: out of his sight from where he is this much later too (ahead_fire)
 HIDE_LEAD = 0.6
+# ...and no cover where one who sees you would see you up to COVER_PAST past SEES: out of his range by a step,
+# still in his line (the logs, level 5: a shotgun guy 244 away down a corridor, the bot "hid" 17 further along
+# it, 261 from him - shot there). Worked out once per his cell and the walls (FAR_KEEP of them kept)
+COVER_PAST = 64
+FAR_KEEP = 32
 # an enemy behind a wall to go for: the cheapest way to him - a step 1, a step where a gunman sees you 1 +
 # HUNT_FIRE (like walk.py's FIRE_COST), a gunman himself HUNT_GUNMAN more without a loaded gun (he shoots before you
 # get to him). Not the nearest in a straight line (the logs, level 4: 30 s at the corridor's bottom going for a
@@ -225,6 +237,22 @@ GUNMAN_LATELY = 1.0
 # M16 dropped by the execution, two presses for nothing, an M16 guy 73 -> 42 away - shot; twice)
 GRAB_SEEN_TRY = 0.4
 GRAB_SAME = 8  # a weapon this close to the last one is the same one
+# a bomb door standing (see.py BLAST_MOST), a loaded shotgun, nobody in sight: shoot it - the blast takes the room
+# behind it (the walkthrough, level 5: the door with the wires, shot from as far as you can). A spread gun only:
+# its shell swings the door, a bullet doesn't (the logs: 3 M16 shots at it 172 away, nothing; one shotgun shell
+# from 100 away blew it up) - while one stands, such a gun is the best one (see.py sort_weapons). From BOMB_SAFE
+# away from every bomb door at least (the video: the blast reached 80-90 out of the door, 12 short of you 100
+# away), within BOMB_REACH of the gun's reach, more across the door than along its wall (along it the shot hits
+# the wall), from outside the room (the side away from its other bomb doors - with one known, your side). Not
+# from where you stand: walk to the nearest such spot, BOMB_STEPS at most (looked for every BOMB_LOOK,
+# BOMB_MARGIN inside those limits). Still standing after BOMB_SHOTS: the shots don't get to it - left (its
+# cells stay blocked)
+BOMB_SAFE = 130
+BOMB_REACH = 0.9
+BOMB_STEPS = 60
+BOMB_LOOK = 0.5
+BOMB_MARGIN = 8
+BOMB_SHOTS = 3
 
 # the gunman we wait for by his corner, and since when we stand there (inf = not there yet) - kept between
 # frames, like lockon.target
@@ -274,6 +302,10 @@ last_held = None
 boss_card_was = None
 # (gun frame, enemy kind) - the gun didn't hurt him (see IMMUNE_SHOTS)
 useless = set()
+# {(his cell, the lines, the walls): the cells he sees up to COVER_PAST past SEES} (see COVER_PAST)
+far_seen = {}
+# the spot to shoot a bomb door from: when it was looked for, the spot, the door (see BOMB_LOOK)
+bomb_spot = {"at": -math.inf, "spot": None, "door": None}
 
 
 # ↖  ↑ ↗
@@ -453,6 +485,22 @@ def ahead_fire(eyes, gunmen):
     return fire
 
 
+def far_fire(eyes, gunmen):
+    """The cells the gunmen who see you would see up to COVER_PAST past SEES (see COVER_PAST)."""
+    fire = set()
+    for card in gunmen:
+        xy = eyes.shooters[card]
+        key = (cell_of(xy), id(eyes.line_rows), id(eyes.blocked))
+        if key not in far_seen:
+            if len(far_seen) >= FAR_KEEP:
+                far_seen.clear()
+            far_seen[key] = seen_cells(
+                xy, eyes.line_rows, eyes.blocked, SEES + COVER_PAST
+            )
+        fire |= far_seen[key]
+    return fire
+
+
 def by_doors(eyes):
     """The cells closer than DOOR_CLEAR to a door - no corner to wait in (see core/danger.py corner)."""
     cells = set()
@@ -530,6 +578,90 @@ def waited(card, there, now):
     return now - waiting_since > AMBUSH_WAIT
 
 
+def spread(eyes):
+    """A gun whose shot spreads in hand (a shotgun: "range" in weapon_names.json)?"""
+    return eyes.gun and gun_range(eyes.hand, game.names, math.inf) < math.inf
+
+
+def door_middle(box):
+    """The middle of a door's box - where a shot at the door goes."""
+    return ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+
+
+def outside(eyes, box, you):
+    """Which side of the bomb door is out of its room: +1 / -1 along the axis across it (see BOMB_SAFE)."""
+    # standing (|): across it is x
+    across = 0 if box[2] - box[0] < box[3] - box[1] else 1
+    mid = door_middle(box)
+    room = sum(
+        door_middle(other)[across] - mid[across] for other in eyes.bombs if other != box
+    )
+    if room:
+        return -1 if room > 0 else 1
+    return 1 if you[across] >= mid[across] else -1
+
+
+def shoots_door(eyes, xy, box, reach, side, margin):
+    """Does a shot from xy blow up the bomb door box, out of the blast (see BOMB_SAFE)?"""
+    mid = door_middle(box)
+    across = 0 if box[2] - box[0] < box[3] - box[1] else 1
+    off = xy[across] - mid[across]
+    if off * side <= 0 or abs(off) < abs(xy[1 - across] - mid[1 - across]):
+        return False  # in the room, or along the wall
+    if not BOMB_SAFE + margin <= math.dist(xy, mid) <= reach * BOMB_REACH - margin:
+        return False
+    if any(box_far(xy, door) < BOMB_SAFE + margin for door in eyes.bombs):
+        return False
+    return can_see(xy, mid, eyes.lines) and not any(
+        crosses_box(xy, mid, door) for door in eyes.doors if door != box
+    )
+
+
+def bomb_plan(eyes, hands, you, now):
+    """A loaded gun and a bomb door standing (see BOMB_SAFE): shoot it from here, or walk where you can - or None."""
+    reach = gun_range(eyes.hand, game.names, GUN_RANGE)
+    doors = [
+        box
+        for box in eyes.bombs
+        if hands.bomb_shots.get(door_middle(box), 0) < BOMB_SHOTS
+    ]
+    for box in doors:
+        if shoots_door(eyes, you, box, reach, outside(eyes, box, you), 0):
+            mid = door_middle(box)
+            return Plan(
+                shoot=mid,
+                stand=True,
+                text=f"SHOOTING the bomb door {math.dist(mid, you):3.0f} away",
+            )
+    if now - bomb_spot["at"] > BOMB_LOOK or bomb_spot["door"] not in doors:
+        bomb_spot.update(at=now, spot=None, door=None)
+        steps = steps_map(you, eyes.blocked | eyes.learned, BOMB_STEPS, eyes.area)
+        best = None
+        for box in doors:
+            side = outside(eyes, box, you)
+            mid = door_middle(box)
+            for cell, n in steps.items():
+                xy = middle(cell)
+                if not BOMB_SAFE < math.dist(xy, mid) < reach or not can_reach(
+                    eyes, xy, now
+                ):
+                    continue  # (the quick tests first - can_see is slow)
+                if shoots_door(eyes, xy, box, reach, side, BOMB_MARGIN):
+                    cost = n + (HUNT_FIRE if cell in eyes.fire else 0)
+                    if best is None or cost < best[0]:
+                        best = (cost, xy, box)
+        if best is not None:
+            bomb_spot.update(spot=best[1], door=best[2])
+    if bomb_spot["spot"] is None:
+        return None
+    return Plan(
+        goal=bomb_spot["spot"],
+        close_enough=BOMB_MARGIN / 2,
+        text=f"TO A SPOT TO SHOOT THE BOMB DOOR "
+        f"{math.dist(door_middle(bomb_spot['door']), you):3.0f} away",
+    )
+
+
 def decide(eyes, hands, now):
     """What we want this frame -> a Plan. Looks at eyes (and hands: when the weapon is ready), never at the game.
     The first that fits wins: a weapon (empty hands) or the level goal (floor clear), the enemy you see,
@@ -540,7 +672,9 @@ def decide(eyes, hands, now):
     you = eyes.you
     hands.spare = None
     floors = game.boss_floors
-    if eyes.scene != last_scene:
+    # (not an empty floor - the black screen between two: the stairs don't lead there. The logs: level 4's
+    # "next" saved as it, the boss's floor 0.6 s after it forgotten - no weapon brought up for him)
+    if eyes.scene != last_scene and eyes.lines:
         # the stairs you stepped on just now led here (see NEXT_FLOOR_WITHIN)
         if (
             last_scene is not None
@@ -775,6 +909,8 @@ def decide(eyes, hands, now):
         # around is better
         if eyes.ammo == 0:
             held = 0
+        elif eyes.bombs and spread(eyes):
+            held = GUN_RANK + 1  # for the bomb door (see BOMB_SAFE)
         elif low_ammo(eyes.hand, eyes.ammo, game.names):
             held = GUN_RANK - 1
         else:
@@ -850,15 +986,22 @@ def decide(eyes, hands, now):
         grab = min(eyes.goals, key=lambda xy: math.dist(xy, you))
     if (
         grab is not None
-        and target_xy is not None
         and not eyes.lying
         and math.dist(grab, you) > GRAB_SEEN
         and (
-            lately
+            # (him out of sight too, the weapon in his: the logs, level 5 - 4 s of GRABBING / HIDING by turns
+            # every 0.17 s, a step into a shotgun guy's sight and back, the bat under his eyes; then shot)
+            (lately and cell_of(grab) in eyes.fire)
             or (
-                eyes.target not in eyes.shooters
-                and eyes.closing > CHARGE_SPEED
-                and math.dist(grab, you) > enemy_far * GRAB_RUSH
+                target_xy is not None
+                and (
+                    lately
+                    or (
+                        eyes.target not in eyes.shooters
+                        and eyes.closing > CHARGE_SPEED
+                        and math.dist(grab, you) > enemy_far * GRAB_RUSH
+                    )
+                )
             )
         )
     ):
@@ -908,7 +1051,13 @@ def decide(eyes, hands, now):
             | eyes.learned
             | {cell for cell, until in eyes.no_way.items() if until > now}
         )
-        spot = cover(you, ahead_fire(eyes, gunmen), avoid) if gunmen else None
+        spot = None
+        if gunmen:
+            # (see COVER_PAST) - none that far: the nearest out of their range
+            near = ahead_fire(eyes, gunmen)
+            spot = cover(you, near | far_fire(eyes, gunmen), avoid) or cover(
+                you, near, avoid
+            )
         if spot is None and gunmen:
             spot = cover(you, eyes.fire, avoid)
         if (
@@ -1293,6 +1442,11 @@ def decide(eyes, hands, now):
     pool = {
         card: xy for card, xy in eyes.hidden.items() if can_reach(eyes, xy, now)
     } or dict(eyes.hidden)
+    if pool and loaded and eyes.bombs and spread(eyes):
+        # (see BOMB_SAFE)
+        plan = bomb_plan(eyes, hands, you, now)
+        if plan is not None:
+            return plan
     if boss_here and not armed:
         # not the boss with nothing that hurts him (the logs: the weapon for him given up, at him with an M16,
         # with a knife - 3 deaths). The others about him still
@@ -1487,6 +1641,19 @@ def decide(eyes, hands, now):
             close_enough=SPOT_WALK,
             text=f"TO THE SHOWN SPOT {math.dist(spot, you):3.0f} away",
         )
+    if (
+        not eyes.still
+        and eyes.bombs
+        and loaded
+        and spread(eyes)
+        and eyes.car is None
+        and eyes.stairs in (None, eyes.came_by)
+    ):
+        # the floor done, no way out lit, a bomb door standing: the way on may go through its room - blow it up
+        # (the logs, level 5's second floor: 7 s "no enemy in sight" with a shotgun, you shot the door)
+        plan = bomb_plan(eyes, hands, you, now)
+        if plan is not None:
+            return plan
     if far_arrow is not None:
         # an arrow walk() found no way to, and nothing else to do: go anyway - the way ends as close as it gets,
         # and a new look comes every few steps (the logs: out of the metro, the arrow over the dumpster known,

@@ -68,6 +68,11 @@ class Eyes:
     # update_doors) - walkable till the floor starts again
     windows: list = field(default_factory=list)
     broken: set = field(default_factory=set)
+    # the wall boxes of the last read (a bomb took some: see.py blasted), the bomb doors standing (bombs.json)
+    wall_boxes: set = field(default_factory=set)
+    bombs: list = field(default_factory=list)
+    # {door / pane box: picture} (see.py is_bomb)
+    plank_pics: dict = field(default_factory=dict)
     # {box: [card, ...]} of the doors; {box: (hinge, end)} their planks as they stand, {box: angle} (see.py
     # update_doors - the doors whose card can't be read: guessed by the above); the planks as lines, to the pixel
     door_cards: dict = field(default_factory=dict)
@@ -232,6 +237,11 @@ class Hands:
     # while you want to walk: where you (only you) stand, since when
     frozen_at: tuple = (0, 0)
     frozen_since: float = 0
+    # a bomb door (decide.py bomb_plan): the spot aimed at, since when; the last shot at one; {spot: shots}
+    aimed: tuple | None = None
+    aimed_since: float = 0
+    bomb_shot_at: float = -math.inf
+    bomb_shots: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -298,4 +308,6 @@ class Plan:
     finish: bool = False
     # what the arrow points at is TAKEN with the right button (the girl after the boss, decide.py)
     take: bool = False
+    # aim here and shoot, not at the target (a bomb door from afar - decide.py bomb_plan)
+    shoot: tuple | None = None
     text: str = ""  # the status line

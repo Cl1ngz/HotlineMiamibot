@@ -285,6 +285,23 @@ def plank_boxes(mem, cards, glass):
     return sorted(boxes)
 
 
+def plank_pictures(mem, cards):
+    """{box: picture} of every door and glass pane (see plank_boxes) - the folder's picture tells a door with a bomb
+    wired to it (bot/see.py BLAST_MOST). Its box can be a pane's: ajar after a restart."""
+    found = {}
+    for card in cards:
+        try:
+            if read_kind(mem, card, 0, 0x14) == WALL:
+                continue
+            xy = (read_double(mem, card + X_OFF), read_double(mem, card + Y_OFF))
+            box = read_box(mem, card, xy)
+            if looks_like_door(box) or looks_like_glass(box):
+                found[box] = read_kind(mem, card, 1, 0x10)
+        except OSError:
+            continue
+    return found
+
+
 def door_cards(mem, cards):
     """{box: [card, ...]} of every door (see plank_boxes) - the cards that turn its plank (door_leaf). Not a freed
     one (core/enemies.py is_ghost): it keeps its last angle."""

@@ -3,9 +3,9 @@
 import math
 
 from core.legs import hold, keys_toward, next_point
-from core.path import CELL, blocked_cells, cell_of, find_path, middle
+from core.path import CELL, HALF, blocked_cells, cell_of, find_path, middle
 from core.scenes import save_doors, save_solid, save_trust
-from core.walls import by_door_end, can_see, door_at
+from core.walls import box_far, by_door_end, can_see, crosses_box, door_at
 
 from . import game
 from .act import USE_LOOK, USE_REACH
@@ -154,6 +154,8 @@ def walk(plan, eyes, legs, now):
             math.dist(goal, you) < STRAIGHT
             and can_see(you, goal, eyes.lines)
             and now >= legs.straight_off
+            # not through a bomb door (see.py BLAST_MOST) - the way goes round it
+            and not any(crosses_box(you, goal, box) for box in eyes.bombs)
         ):
             keys = keys_toward(you, goal)  # the last bit: straight there, no path
             straight = True
@@ -355,10 +357,13 @@ def walk(plan, eyes, legs, now):
             save_trust(game.trust_full)
         door = door_at(you, eyes.doors)
         cell = list(cell_of(point))
+        # (nor a cell in a doorway, you by it or not - see.py ignores those: a door that never opens is a fake one)
+        in_door = any(box_far(middle(cell_of(point)), box) < HALF for box in eyes.doors)
         if (
             legs.bumps.get(spot, 0) >= SOLID_SAVE
             and not wedged
             and door is None
+            and not in_door
             and not by_use
             and cell not in game.solid.get(eyes.scene, [])
         ):

@@ -21,6 +21,10 @@ SEE_FILE = "seethrough.json"
 # "weapons": boss floor -> the kinds (weapon frames) that knocked him down there, "next": floor -> the floor its
 # stairs lead to - so the floor before a boss's brings one up (decide.py)
 BOSS_FILE = "bosses.json"
+# the doors with a bomb wired to them: opening one blows up the room and you with it - the bot saw them blown away
+# (see.py blasted). "floors": floor name -> their boxes, "pictures": their folders' pictures (any floor - the
+# same kind of door). Shot from afar they blow up the room without you (decide.py)
+BOMBS_FILE = "bombs.json"
 
 
 def scene_id(walls):
@@ -94,6 +98,22 @@ def load_bosses():
 def save_bosses(floors):
     with open(BOSS_FILE, "w") as f:
         json.dump(floors, f, indent=4)
+
+
+def load_bombs():
+    """{"floors": {floor name: [[left, top, right, bottom], ...]}, "pictures": ["0x2eb", ...]} of the bomb doors -
+    empty ones when none were seen yet (a file of floors alone: the first kind)."""
+    bombs = {"floors": {}, "pictures": []}
+    if os.path.exists(BOMBS_FILE):
+        with open(BOMBS_FILE) as f:
+            saved = json.load(f)
+        bombs.update(saved if "floors" in saved else {"floors": saved})
+    return bombs
+
+
+def save_bombs(doors):
+    with open(BOMBS_FILE, "w") as f:
+        json.dump(doors, f, indent=4)
 
 
 def load_see():

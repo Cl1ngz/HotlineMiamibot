@@ -75,6 +75,7 @@ def share_map(eyes, walls, windows, fakes, solid, through):
         "fake": [[round(v) for v in box] for box in fakes],
         "solid": sorted([list(cell) for cell in solid]),
         "through": sorted(through),
+        "bombs": [[round(v) for v in box] for box in eyes.bombs],
     }
     with open(MAP_FILE + ".tmp", "w") as f:
         json.dump(data, f)

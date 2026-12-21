@@ -53,23 +53,23 @@ def sees(xy, you, rows):
     return not cuts(xy, you[0], you[1], rows).any()
 
 
-def seen_cells(xy, rows, blocked):
-    """{cells} the man at xy sees: closer than SEES and no wall line between - can_see() for every cell around
-    him at once. numpy fills a cells x lines table in one go (python loops: ~100x slower, a frame lost).
+def seen_cells(xy, rows, blocked, far=SEES):
+    """{cells} the man at xy sees: closer than SEES (or far) and no wall line between - can_see() for every cell
+    around him at once. numpy fills a cells x lines table in one go (python loops: ~100x slower, a frame lost).
     """
     gx, gy = xy
     cx, cy = cell_of(xy)
-    r = int(SEES // CELL) + 1
+    r = int(far // CELL) + 1
     cells = [
         (x, y)
         for x in range(cx - r, cx + r + 1)
         for y in range(cy - r, cy + r + 1)
-        if (x, y) not in blocked and math.dist(middle((x, y)), xy) < SEES
+        if (x, y) not in blocked and math.dist(middle((x, y)), xy) < far
     ]
     if not cells:
         return set()
-    # only the lines close enough to cut a look (a line is 32-34 long, so one end is within SEES + 34)
-    near = rows[np.hypot(rows[:, 0] - gx, rows[:, 1] - gy) < SEES + 40]
+    # only the lines close enough to cut a look (a line is 32-34 long, so one end is within far + 34)
+    near = rows[np.hypot(rows[:, 0] - gx, rows[:, 1] - gy) < far + 40]
     if len(near) == 0:
         return set(cells)
     points = np.array([middle(cell) for cell in cells], dtype=float)
