@@ -244,6 +244,20 @@ def plank_ends(box):
     return first, last
 
 
+def ajar_door(pane, doors):
+    """Is the pane a door turned open (a plank across a door's box, an end of it at one end of the door - the
+    hinge)? Back on a floor its open doors read like that (see.py first_read)."""
+    lying = pane[2] - pane[0] >= pane[3] - pane[1]
+    for door in doors:
+        if (door[2] - door[0] >= door[3] - door[1]) == lying:
+            continue  # the same way as the door: a pane in a row with it
+        if any(
+            touches(end, near) for end in plank_ends(pane) for near in plank_ends(door)
+        ):
+            return True
+    return False
+
+
 def touches(a, b):
     """Do the boxes a and b overlap or touch?"""
     return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]

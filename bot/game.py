@@ -14,6 +14,7 @@ from core.enemies import (
     load_rules,
 )
 from core.hands import find_button, find_look
+from core.ammo_watch import AmmoWatch
 from core.memory import attach, open_rw
 from core.scenes import (
     load_bombs,
@@ -57,6 +58,8 @@ bombs = None
 exits = None
 # the red arrow: a little search every frame (core/arrow.py)
 watch = None
+# where your ammo is, learned while playing when the chains don't read (core/ammo_watch.py)
+ammo_watch = None
 
 
 def load():
@@ -77,7 +80,8 @@ def load():
         boss_floors, \
         bombs, \
         exits, \
-        watch
+        watch, \
+        ammo_watch
     mem, regions, _static_regions = attach()
     mem_rw = open_rw()
     rules = load_rules()
@@ -94,6 +98,7 @@ def load():
     bombs = load_bombs()
     exits = load_exits()
     watch = ArrowWatch(mem, regions)
+    ammo_watch = AmmoWatch(mem, regions)
     if not rules:
         raise SystemExit(
             "no enemy rules yet - add one: python -m tools.enemy_tool look, then save N"

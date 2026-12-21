@@ -984,8 +984,11 @@ try:
                 if "you" in what:
                     parts.append(f"look {spot(look)}  hand {hand:#x}")
                     if held_gun(hand, names):
-                        # what the bot reads as your ammo (? = the links can't be read right now)
+                        # what the bot reads as your ammo (? = the links can't be read right now; "N*" = the
+                        # place the bot learned while playing - core/ammo_watch.py)
                         ammo = read_ammo(mem)
+                        if ammo is None and bot.get("ammo") is not None:
+                            ammo = f"{bot['ammo']}*"
                         parts.append(f"ammo {'?' if ammo is None else ammo}")
                 if "inputs" in what:
                     parts.append(f"keys {' '.join(sorted(held)) or '-'}")

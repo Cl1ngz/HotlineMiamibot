@@ -14,7 +14,9 @@ from core.shelf import Shelf
 from core.stairs import find_car, find_stairs, stairs_cards
 from core.walls import (
     DOOR_ANGLE,
+    GLASS_THIN,
     WALL,
+    ajar_door,
     box_cards,
     box_far,
     box_lines,
@@ -161,6 +163,9 @@ BLAST_DEATH = 1.0
 # is one, whatever its box (BOMB_SAME: after a restart those doors stood ajar - read as glass)
 BOMB_ROOM = 8
 BOMB_SAME = 4
+# a plank's folder with no picture: no door's own (the logs: a blast learned 0xffffffff as a bomb door's picture -
+# every plank showing none would be a bomb door, on every floor)
+NO_PICTURE = (0xFFFFFFFF, 0)
 # the target this close to a door's box is in its doorway; walking at you faster than COMING (px/s) he comes
 IN_DOORWAY = 16
 COMING = 30
@@ -207,6 +212,11 @@ far_items = {"cards": [], "at": -math.inf}
 far_stairs = {"cards": []}
 # {floor name after a blast: before it} - a bomb took a piece of the floor, it's the same floor (see BLAST_MOST)
 blown = {}
+# {floor: {"doors": boxes, "panes": boxes}} as read there before: back on a floor at the end of a level its doors
+# stand open and read other boxes (the logs, level 5: back from upstairs 2 of 7 doors left, an open one read as a
+# pane - the solid cell in the exit room's doorway counted again, the way to the car went out through the windows
+# and over the stairs: upstairs again, twice). Its doors stay doors (the floor clear), a new pane across one is it
+first_read = {}
 # how many "glass" lay in the open last time (printed when it changes)
 loose = {"count": 0}
 
@@ -405,7 +415,7 @@ def rounded(box):
 
 def is_bomb(box, picture, known):
     """Is this plank a bomb door - its picture is one's, or bombs.json has one where it stands (see BOMB_SAME)?"""
-    if hex(picture) in game.bombs["pictures"]:
+    if picture not in NO_PICTURE and hex(picture) in game.bombs["pictures"]:
         return True
     return any(
         box_far(((left + right) / 2, (top + bottom) / 2), box) < BOMB_SAME
@@ -438,7 +448,11 @@ def blasted(eyes, walls, pics, now):
     took = set(bombs) | set(doors)
     new = [rounded(box) for box in took if rounded(box) not in known]
     standing = {hex(picture) for picture in pics.values()}
-    pictures = {hex(eyes.plank_pics[box]) for box in took} - standing
+    pictures = {
+        hex(eyes.plank_pics[box])
+        for box in took
+        if eyes.plank_pics[box] not in NO_PICTURE
+    } - standing
     if new or pictures - set(game.bombs["pictures"]):
         game.bombs["floors"].setdefault(eyes.scene, []).extend(new)
         game.bombs["pictures"] = sorted(set(game.bombs["pictures"]) | pictures)
@@ -662,7 +676,16 @@ def see(eyes, now):
                 # the same floor, a bomb took a piece of it: its name stays (see BLAST_MOST)
                 blown[scene] = eyes.scene
             scene = blown.get(scene, scene)
+            # (see first_read)
+            before = first_read.setdefault(scene, {"doors": set(), "panes": None})
+            if eyes.still or eyes.scene != scene:
+                before["doors"] |= set(doors)
+            else:
+                doors = sorted(before["doors"] | set(doors))
             if scene != eyes.scene:
+                # the last floor's ways out aren't here - look for this one's soon
+                far_stairs["cards"] = []
+                wide_at["car"] = 0.0
                 eyes.arrived_at = now
                 eyes.start_due = True
                 eyes.no_way = {}
@@ -693,6 +716,13 @@ def see(eyes, now):
             # lie in the open - as glass they cut the street, the way to the car went round into a wall (the logs)
             pieces = set(wall_pieces(walls))
             panes = window_boxes(shelf, eyes.box_cards)
+            if before["panes"] is None:
+                before["panes"] = set(panes)
+            panes = [
+                pane
+                for pane in panes
+                if pane in before["panes"] or not ajar_door(pane, before["doors"])
+            ]
             windows = set_in_walls(panes, [box for xy, box in walls if xy in pieces])
             if len(panes) - len(windows) != loose["count"]:
                 loose["count"] = len(panes) - len(windows)
@@ -751,9 +781,21 @@ def see(eyes, now):
             # (boxes not set at their own spot) and the "glass" (a thin plank) can be things you walk through:
             # on the street by the metro the white lines on the road were "glass", cutting the street in two -
             # no way to the dumpster (helpers_for_me/way_map). A solid one teaches itself by a bump
+            # A thin one set in a wall is the wall's (a window in an outer wall: the logs, level 5 - the way to the
+            # car past the wall pieces only went out through the windows, bumps along them, then over the stairs)
+            wall_set = set_in_walls(
+                [
+                    box
+                    for xy, box in walls
+                    if xy not in pieces
+                    and min(box[2] - box[0], box[3] - box[1]) <= GLASS_THIN[1]
+                ],
+                [box for xy, box in walls if xy in pieces],
+            )
             eyes.hard_blocked = (
                 blocked_cells(
                     [box for xy, box in walls if xy in pieces]
+                    + wall_set
                     + [tuple(box) for box in game.fake_doors.get(scene, [])]
                     + bomb_boxes
                 )
@@ -800,6 +842,18 @@ def see(eyes, now):
         if stairs is None:
             eyes.came_by = None
         eyes.stairs = stairs
+        # every way out, lit or not, the floor clear: back on a floor its way up works unlit (the logs, level 5:
+        # back from upstairs, the way to the car over the way up - upstairs again, no GO! on it)
+        eyes.exits = []
+        for card in far_stairs["cards"] if not eyes.still else []:
+            try:
+                xy = (
+                    read_double(shelf, card + X_OFF),
+                    read_double(shelf, card + Y_OFF),
+                )
+            except OSError:
+                continue
+            eyes.exits.append(xy)
         car = find_car(shelf, records, wide_seen["cards"] if wide else shelf.cards)
         # one past the usual shelf stays known between the WIDE looks (pause() forgets it)
         if car is not None or wide or eyes.still:
@@ -889,10 +943,18 @@ def see(eyes, now):
         eyes.fired_with += 1
     if not eyes.gun:
         eyes.ammo = None
+        if game.ammo_watch is not None:
+            game.ammo_watch.update(now, None, False, False)
     else:
         # the links to the ammo can't always be read (None) - keep the last number then. Not for another gun:
         # the last one's number isn't its (the logs: an empty shotgun swapped for an M16, the M16 "empty" too)
         ammo = read_ammo(shelf)
+        if ammo is None and game.ammo_watch is not None:
+            # ...the place learned while playing (core/ammo_watch.py)
+            frame = gun_frame(eyes.hand, game.names)
+            firing = eyes.hand in pictures(game.names[frame], "fire")
+            game.ammo_watch.update(now, frame, firing, shot)
+            ammo = game.ammo_watch.ammo()
         if (
             ammo is not None
             and eyes.ammo is not None
@@ -912,6 +974,11 @@ def see(eyes, now):
             # ...but a shot went meanwhile: one less (the logs: "2" kept, the last shots unread - 0.7 s of dry
             # clicks at an M16 guy and a shotgun guy 40 away; "1" kept after the last one - at a golf guy, dead)
             eyes.ammo -= 1
+        if eyes.ammo is None and shots_known(eyes) == 0:
+            # unread, but it fired its whole magazine since you took it: empty (an empty gun's click shows the
+            # shot too - it only makes it sooner). Worth less than any melee weapon now (the logs: an M16 with
+            # "0/24" on screen carried as loaded, guns and bats lying about)
+            eyes.ammo = 0
     # an (almost) empty gun just left your hand - thrown, swapped for another weapon (one of its own kind too:
     # then the ammo jumps up), dropped by an execution: it'll lie somewhere. Empty: never take it again; almost:
     # only with empty hands (the logs: an execution dropped a shotgun with 2 shells, the bot took it again with

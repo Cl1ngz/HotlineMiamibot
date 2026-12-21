@@ -150,12 +150,17 @@ def walk(plan, eyes, legs, now):
     point = None  # the path point we push toward this frame (None = not walking along a path)
     straight = False  # going straight at the goal this frame (no path)
     if goal is not None and math.dist(goal, you) > plan.close_enough:
+        ways_out = [
+            (x - STAIRS_SIZE, y - STAIRS_SIZE, x + STAIRS_SIZE, y + STAIRS_SIZE)
+            for x, y in {eyes.stairs, *eyes.exits} - {None}
+            if math.dist((x, y), goal) > STAIRS_SIZE
+        ]
         if (
             math.dist(goal, you) < STRAIGHT
             and can_see(you, goal, eyes.lines)
             and now >= legs.straight_off
-            # not through a bomb door (see.py BLAST_MOST) - the way goes round it
-            and not any(crosses_box(you, goal, box) for box in eyes.bombs)
+            # not through a bomb door (see.py BLAST_MOST) - the way goes round it. Nor over a way out
+            and not any(crosses_box(you, goal, box) for box in eyes.bombs + ways_out)
         ):
             keys = keys_toward(you, goal)  # the last bit: straight there, no path
             straight = True
@@ -170,21 +175,14 @@ def walk(plan, eyes, legs, now):
                     for cell, until in legs.learned.items()
                     if until > now and (until != math.inf or cell in fakes)
                 }
-                # lit stairs that aren't the goal: walk around them
+                # lit stairs that aren't the goal - and the floor clear, every way out: walk around them
                 stairs_cells = set()
-                if eyes.stairs is not None and goal != eyes.stairs:
-                    x, y = eyes.stairs
-                    box = (
-                        x - STAIRS_SIZE,
-                        y - STAIRS_SIZE,
-                        x + STAIRS_SIZE,
-                        y + STAIRS_SIZE,
-                    )
-                    stairs_cells = set(blocked_cells([box]))
+                for box in ways_out:
+                    cells = set(blocked_cells([box]))
                     # you stand on them (backed onto the ones you came by, in a fight): from inside them no way
                     # out at all (the logs: the boss down, "TO THE CAR" 3 s on the spot, no key held)
-                    if cell_of(you) in stairs_cells:
-                        stairs_cells = set()
+                    if cell_of(you) not in cells:
+                        stairs_cells |= cells
                 # a thing to use: the cells learned solid round it (solid.json) don't count - pushing at it
                 # taught them, it stands in furniture (the logs: the arrow at (261, 150) walled in, no way to it)
                 round_use = set()

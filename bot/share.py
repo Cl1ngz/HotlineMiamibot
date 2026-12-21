@@ -37,6 +37,8 @@ def share(plan, eyes, legs):
         # LEAF_OPEN), else someone went through (see.py DOOR_SWING)
         "marks": sorted(marked_here(eyes.scene)),
         "crossed": sorted([round(v) for v in box] for box in open_doors(eyes)),
+        # the ammo the bot goes by (None: not known) - for tools/blackbox.py when it can't read it itself
+        "ammo": eyes.ammo if eyes.gun else None,
     }
     with open(NOW_FILE + ".tmp", "w") as f:
         json.dump(data, f)

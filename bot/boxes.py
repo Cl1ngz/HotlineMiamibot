@@ -105,6 +105,8 @@ class Eyes:
     # [(x, y, frame)] the weapons on the floor the bot may take (like weapons, with the kind)
     floor_weapons: list = field(default_factory=list)
     came_by: tuple | None = None
+    # every way out on the floor, lit or not, the floor clear (see walk.py STAIRS_SIZE)
+    exits: list = field(default_factory=list)
     rescan_until: float = (
         0  # until when enemies are looked for on the whole shelf every frame
     )
