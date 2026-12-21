@@ -240,8 +240,9 @@ started = time.monotonic()
 
 
 # the numbers of a box card that may tell a door with a bomb wired to it (level 5) from the rest: the layer,
-# +0x10, the folder's picture, +0x90, +0xA0 - (where, offset) as core/memory.py read_kind takes them
-ODD_NUMBERS = ((0, 0x14), (0, 0x10), (1, 0x10), (0, 0x90), (0, 0xA0))
+# +0x10, the folder's picture, +0x90, +0xA0, +0xB4 (an enemy's "dead") - (where, offset) as core/memory.py
+# read_kind takes them
+ODD_NUMBERS = ((0, 0x14), (0, 0x10), (1, 0x10), (0, 0x90), (0, 0xA0), (0, 0xB4))
 
 
 def odd_boxes(mem, cards):

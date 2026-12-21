@@ -47,7 +47,7 @@ from core.weapons import (
 
 from . import game
 from .act import GRAB_STUCK, READY
-from .config import CAR_WAIT, EMPTY_HANDS, FINISH_NEAR, GUN_RANK
+from .config import CAR_WAIT, EMPTY_HANDS, FINISH_NEAR, GUN_RANK, RIFLE_AMMO
 from .share import share_map
 
 SCAN_EVERY = 0.25  # the slow part: enemies, weapons, stairs, the car
@@ -125,6 +125,15 @@ EXEC_CLEAR = 130
 # 17 steps of the walk, came on, ran the last 122 at the bot as it got up - dead 0.5 s after)
 EXEC_CLEAR_FISTS = 300
 EXEC_COMING = 20
+# one knocked down gets up 2.1-4.4 s after he fell (the logs: 50 of them, half after 3.3 s). Of 28 knocked down by
+# a throw the bot never came within 30 of 16: it hid, held cover 1.4 s, went for a weapon - he got up and shot.
+# No loaded gun: on him within RUSH_IN after he fell (your walk at YOU_RUN) and he's yours - not where a gunman
+# sees him, nor with a gunman closer to him than EXEC_CLEAR or anyone standing within RUSH_CLEAR of him. Others
+# about: by him all the same - no execution then (exec_ok), he gets up into your swing
+RUSH_IN = 1.7
+YOU_RUN = 170
+RUSH_STEPS = int(RUSH_IN * YOU_RUN / CELL)
+RUSH_CLEAR = 64
 # the ammo read more than AMMO_DROP under the last number, the same gun, no shot: a wrong link (the logs:
 # 2 0 2 0 and 5 0 5 0 every few frames - a loaded shotgun thrown as "empty", another swapped for a bat with two
 # gunmen 10 away, dead). It goes down a shot at a time: such a read counts only after it held DROP_SURE
@@ -258,11 +267,14 @@ def sort_weapons(eyes, floor, now):
             and not any(math.dist((x, y), xy) < SAME_SPOT for xy in eyes.empty_guns)
         ):
             # ours, almost empty: better than nothing, worse than any other gun (no swapping back and forth).
-            # A bomb door standing: a spread gun is better than any other (decide.py BOMB_SAFE)
+            # A rifle: better than the others (config.RIFLE_AMMO). A bomb door standing: a spread gun is better
+            # than any other (decide.py BOMB_SAFE)
             low = any(math.dist((x, y), xy) < SAME_SPOT for xy in eyes.low_guns)
             rank = GUN_RANK - 1 if low else GUN_RANK
-            if eyes.bombs and not low and info.get("range"):
+            if not low and info.get("ammo", 0) >= RIFLE_AMMO:
                 rank = GUN_RANK + 1
+            if eyes.bombs and not low and info.get("range"):
+                rank = GUN_RANK + 2
             eyes.weapons.append((x, y, rank))
             eyes.floor_weapons.append((x, y, frame))
 
@@ -275,6 +287,17 @@ def fired(old_hand, hand):
     if frame is None:
         return False
     return hand in pictures(game.names[frame], "fire") and old_hand != hand
+
+
+def shots_known(eyes):
+    """Shots left in the gun in hand: its ammo read - unread, its magazine less the shots it fired since you took
+    it (none fired: not known). None: not known, or no gun."""
+    if not eyes.gun or eyes.ammo is not None:
+        return eyes.ammo if eyes.gun else None
+    full = game.names[gun_frame(eyes.hand, game.names)].get("ammo")
+    if full is None or eyes.fired_with == 0:
+        return None
+    return max(full - eyes.fired_with, 0)
 
 
 def gun_empty(eyes):
@@ -426,14 +449,19 @@ def blasted(eyes, walls, pics, now):
 
 def exec_ok(eyes, shelf):
     """May we sit on the lying target now? Nobody else stands close (see EXEC_CLEAR, EXEC_CLEAR_FISTS)."""
+    return clear_by(eyes, shelf, eyes.you, eyes.target)
+
+
+def clear_by(eyes, shelf, spot, him):
+    """Could we sit on him (his card) at spot? Nobody else stands close to it (see EXEC_CLEAR, EXEC_CLEAR_FISTS)."""
     empty = gun_empty(eyes)
     clear = SEES if eyes.gun and not empty else EXEC_CLEAR
     standing = {
         card: xy
         for card, xy in eyes.hidden.items()
-        if card != eyes.target and read_kind(shelf, card, 0, 0x10) not in KNOCKED
+        if card != him and read_kind(shelf, card, 0, 0x10) not in KNOCKED
     }
-    if any(math.dist(xy, eyes.you) < clear for xy in standing.values()):
+    if any(math.dist(xy, spot) < clear for xy in standing.values()):
         return False
     # an empty gun falls out of your hand too: you're up with nothing as with fists (the logs: an empty Double
     # Barrel, two gunmen running at you 200 away - up with nothing, shot)
@@ -441,10 +469,41 @@ def exec_ok(eyes, shelf):
         return True
     return not any(
         eyes.coming.get(card, 0.0) > EXEC_COMING
-        and math.dist(xy, eyes.you) < EXEC_CLEAR_FISTS
-        and walk_steps(xy, eyes.you, eyes.blocked, EXEC_CLEAR_FISTS // CELL) is not None
+        and math.dist(xy, spot) < EXEC_CLEAR_FISTS
+        and walk_steps(xy, spot, eyes.blocked, EXEC_CLEAR_FISTS // CELL) is not None
         for card, xy in standing.items()
     )
+
+
+def rush_to(eyes, shelf, now):
+    """(card, (x, y)) of the knocked down one you get to before he gets up (see RUSH_IN) - the soonest - or None."""
+    best, soonest = None, RUSH_IN
+    for card, since in eyes.down_since.items():
+        xy = eyes.hidden.get(card)
+        if xy is None or card in eyes.only_shot:
+            continue
+        lain = now - since
+        if lain + math.dist(xy, eyes.you) / YOU_RUN >= soonest:
+            continue
+        steps = walk_steps(eyes.you, xy, eyes.blocked, RUSH_STEPS)
+        if steps is None or lain + steps * CELL / YOU_RUN >= soonest:
+            continue
+        if cell_of(xy) in eyes.fire or not rush_clear(eyes, shelf, xy, card):
+            continue
+        best, soonest = (card, xy), lain + steps * CELL / YOU_RUN
+    return best
+
+
+def rush_clear(eyes, shelf, spot, him):
+    """Nobody about the knocked down one (his card) at spot to run into there (see RUSH_CLEAR)?"""
+    for card, xy in eyes.hidden.items():
+        if card == him or read_kind(shelf, card, 0, 0x10) in KNOCKED:
+            continue
+        far = math.dist(xy, spot)
+        gunman = card in eyes.shooters or card in eyes.sitters
+        if far < RUSH_CLEAR or (gunman and far < EXEC_CLEAR):
+            return False
+    return True
 
 
 def went_through(a, b, box):
@@ -814,8 +873,11 @@ def see(eyes, now):
     eyes.you_moved = math.dist(you, eyes.you) > STEP
     eyes.you = you
     eyes.you_seen_at = now
-    old_gun, old_ammo, old_hand = gun_frame(eyes.hand, game.names), eyes.ammo, eyes.hand
-    old_low = eyes.gun and low_ammo(eyes.hand, eyes.ammo, game.names)
+    old_gun, old_hand = gun_frame(eyes.hand, game.names), eyes.hand
+    # (its ammo not read: its magazine less the shots it fired - the logs: a Double Barrel fired twice, dropped by
+    # the execution, taken again as loaded - a dry shot at a bomb door, then 20 s walking about with it, stuck)
+    old_ammo = shots_known(eyes)
+    old_low = eyes.gun and low_ammo(eyes.hand, old_ammo, game.names)
     eyes.hand = read_kind(shelf, me, 0, 0xA0)
     # the ammo stays from the last gun after you throw it - it means something only with a gun in hand
     eyes.gun = held_gun(eyes.hand, game.names)
@@ -911,6 +973,23 @@ def see(eyes, now):
             eyes.shooters[card] = xy
             eyes.pictures[card] = picture
     eyes.sat_with, eyes.rising = sat_with, rising
+    # the ones only a shot kills, the ones fists don't hurt (core/enemies.py load_kind_rules), and since when each
+    # knocked down one lies (see RUSH_IN)
+    eyes.only_shot = {
+        card: xy
+        for card, xy in eyes.hidden.items()
+        if any(matches(shelf, card, *rule) for rule in game.only_shot)
+    }
+    eyes.no_punch = {
+        card: xy
+        for card, xy in eyes.hidden.items()
+        if any(matches(shelf, card, *rule) for rule in game.no_punch)
+    }
+    eyes.down_since = {
+        card: eyes.down_since.get(card, now)
+        for card in eyes.hidden
+        if read_kind(shelf, card, 0, 0x10) in KNOCKED
+    }
     # the danger map: what each of them sees (again only when he stepped into another cell). At most
     # SIGHT_PER_FRAME of them a frame, the closest to you first - the others keep the old one a frame longer
     # (~2 ms each; ten of them walking about made 40 ms frames)
@@ -946,11 +1025,15 @@ def see(eyes, now):
     }
     # who to aim at: someone standing close -> the nearest one, else the dangerous ones, else everyone you see
     # (an empty dict counts as False). The gunmen first, gun in hand or not (with one: shoot them first,
-    # without: decide() throws at them or hides - walking at them is a bullet)
+    # without: decide() throws at them or hides - walking at them is a bullet). No loaded gun: not the ones only a
+    # shot kills - a throw, a swing, an execution do nothing to him (the logs: a shotgun thrown at the gunman behind
+    # the railing, then 40 s of hiding from him and going for the M16 by him)
+    loaded = eyes.gun and eyes.ammo != 0
+    skip = set() if loaded else set(eyes.only_shot)
     near = {
         card: xy
         for card, xy in eyes.threats.items()
-        if math.dist(xy, eyes.you) < NEAREST_FIRST
+        if math.dist(xy, eyes.you) < NEAREST_FIRST and card not in skip
     }
     gun_kind = gun_frame(eyes.hand, game.names) if eyes.gun else None
     ready = 0.0
@@ -975,18 +1058,31 @@ def see(eyes, now):
         for card, xy in eyes.spots.items()
         if card not in eyes.threats and math.dist(xy, eyes.you) < FINISH_NEAR
     }
-    loaded = eyes.gun and eyes.ammo != 0
+    danger = {card: xy for card, xy in danger.items() if card not in skip}
+    gunmen = {card: xy for card, xy in eyes.gunmen.items() if card not in skip}
+    # one knocked down you get to before he gets up (see RUSH_IN) - none with a loaded gun, none with a gunman
+    # who sees you, none on a boss's floor (he gets up by other rules there)
+    rush = None
+    if not loaded and not eyes.gunmen and eyes.boss_floor != eyes.scene:
+        rush = rush_to(eyes, shelf, now)
+    eyes.rush = rush[1] if rush is not None else None
     if down and not danger and not eyes.gunmen and not (loaded and eyes.threats):
         pick = down
-    elif eyes.gunmen and not melee_close:
-        pick = eyes.gunmen
+    elif gunmen and not melee_close:
+        pick = gunmen
     elif near:
         nearest = min(near, key=lambda card: math.dist(near[card], eyes.you))
         pick = {nearest: near[nearest]}
+    elif rush is not None and rush[0] in eyes.spots:
+        pick = {rush[0]: rush[1]}
     else:
         # a loaded gun kills a standing one with one click from afar: them first, the lying ones wait
         shoot = eyes.threats if loaded else {}
-        pick = danger or shoot or eyes.spots
+        pick = (
+            danger
+            or shoot
+            or {card: xy for card, xy in eyes.spots.items() if card not in skip}
+        )
     eyes.target = lockon.choose_target(pick, eyes.you)
     eyes.target_kind = (
         read_kind(shelf, eyes.target, 0, 0x14) if eyes.target is not None else None

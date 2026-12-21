@@ -166,6 +166,14 @@ class Eyes:
     # (walls and glass - sight_lines - and the shut doors) for numpy
     shooters: dict = field(default_factory=dict)
     sitters: dict = field(default_factory=dict)
+    # {card: (x, y)} of the ones only a shot kills, and of the ones fists don't hurt (core/enemies.py
+    # load_kind_rules)
+    only_shot: dict = field(default_factory=dict)
+    no_punch: dict = field(default_factory=dict)
+    # {card: since when} each knocked down one lies, and where the one to run to before he gets up lies (see.py
+    # RUSH_IN), None: none
+    down_since: dict = field(default_factory=dict)
+    rush: tuple | None = None
     # {card: picture} each sitter's +0xA0 when first seen sitting, {card: since when} the ones showing another
     sat_with: dict = field(default_factory=dict)
     rising: dict = field(default_factory=dict)

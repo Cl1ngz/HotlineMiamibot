@@ -5,7 +5,7 @@
     "hand": "0x39",
     "fire": "0x28",
     "ammo": 24,
-    "enemy": ["0x2b"]
+    "enemy": ["0x2b", "0x463"]
   },
   "1": {
     "name": "Shotgun",

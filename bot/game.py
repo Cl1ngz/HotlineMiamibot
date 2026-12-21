@@ -6,7 +6,13 @@
 import time
 
 from core.arrow import ArrowWatch
-from core.enemies import find_aim, find_me_card, load_boss_rules, load_rules
+from core.enemies import (
+    find_aim,
+    find_me_card,
+    load_boss_rules,
+    load_kind_rules,
+    load_rules,
+)
 from core.hands import find_button, find_look
 from core.memory import attach, open_rw
 from core.scenes import (
@@ -28,6 +34,9 @@ mem = None  # the game's memory (read)
 mem_rw = None  # the game's memory (write)
 rules = None  # the enemy rules (addresses.json)
 bosses = None  # the rules of them that are bosses (addresses.json "boss")
+# the rules of the ones only a shot kills, and of the ones fists don't hurt (core/enemies.py load_kind_rules)
+only_shot = []
+no_punch = []
 # weapon frame -> {"name": ..., "kind": ...}
 names = None
 # floor name -> [x, y] of the spot to walk to (tools/scene_tool.py)
@@ -57,6 +66,8 @@ def load():
         mem_rw, \
         rules, \
         bosses, \
+        only_shot, \
+        no_punch, \
         names, \
         scenes, \
         fake_doors, \
@@ -71,6 +82,8 @@ def load():
     mem_rw = open_rw()
     rules = load_rules()
     bosses = load_boss_rules()
+    only_shot = load_kind_rules("only_shot")
+    no_punch = load_kind_rules("no_punch")
     names = load_names()
     scenes = load_scenes()
     fake_doors = load_doors()

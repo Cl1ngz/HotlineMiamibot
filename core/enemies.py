@@ -199,6 +199,15 @@ def save_boss_rules(rules):
     save_address("boss", [number for rule in rules for number in rule])
 
 
+# the enemies some hits don't hurt, rules like the boss's (addresses.json): "only_shot" - only a bullet kills him
+# (the gunman lying behind a railing: the logs, a shotgun thrown at him did nothing, no swing reaches him);
+# "no_punch" - fists, a thrown weapon and a door don't hurt him (the dog: the logs, 0 of 6 punches, every swing
+# of a weapon killed). A new one = his rule there, no new code
+def load_kind_rules(name):
+    flat = read_flat(name)
+    return [tuple(flat[i : i + 3]) for i in range(0, len(flat) - 2, 3)]
+
+
 def matches(mem, record, where, offset, value):
     try:
         return read_kind(mem, record, where, offset) == value
