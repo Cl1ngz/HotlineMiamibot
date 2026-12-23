@@ -38,6 +38,9 @@ bosses = None  # the rules of them that are bosses (addresses.json "boss")
 # the rules of the ones only a shot kills, and of the ones fists don't hurt (core/enemies.py load_kind_rules)
 only_shot = []
 no_punch = []
+# ...of the ones who never attack, and of the furniture outside the walls' layer (addresses.json too)
+harmless = []
+furniture = []
 # weapon frame -> {"name": ..., "kind": ...}
 names = None
 # floor name -> [x, y] of the spot to walk to (tools/scene_tool.py)
@@ -71,6 +74,8 @@ def load():
         bosses, \
         only_shot, \
         no_punch, \
+        harmless, \
+        furniture, \
         names, \
         scenes, \
         fake_doors, \
@@ -88,6 +93,8 @@ def load():
     bosses = load_boss_rules()
     only_shot = load_kind_rules("only_shot")
     no_punch = load_kind_rules("no_punch")
+    harmless = load_kind_rules("harmless")
+    furniture = load_kind_rules("furniture")
     names = load_names()
     scenes = load_scenes()
     fake_doors = load_doors()
@@ -98,7 +105,7 @@ def load():
     bombs = load_bombs()
     exits = load_exits()
     watch = ArrowWatch(mem, regions)
-    ammo_watch = AmmoWatch(mem, regions)
+    ammo_watch = AmmoWatch(mem)
     if not rules:
         raise SystemExit(
             "no enemy rules yet - add one: python -m tools.enemy_tool look, then save N"

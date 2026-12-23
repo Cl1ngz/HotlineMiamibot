@@ -28,7 +28,8 @@
 #   python -m tools.blackbox --bodies              the dead bodies in every sample too (a body that's still orange?)
 #   python -m tools.blackbox --full                everything into ONE file until Ctrl+C (no ring, nothing lost)
 #   python -m tools.blackbox --keep 20 --rate 60   more history / more samples per second
-#   python -m tools.blackbox --range 400           enemies further away too
+#   python -m tools.blackbox --range 250           only the enemies this close (450: the hall of level 7, where one
+#                                                  shot the bot from 270 and no log showed him)
 #   python -m tools.blackbox --save-on death,key   save only on these (death, stuck, key, floor)
 import argparse
 import json
@@ -71,6 +72,7 @@ from core.stairs import find_car, find_stairs, load_exits, stairs_cards
 from core.walls import (
     WALL,
     box_cards,
+    box_far,
     box_lines,
     can_see,
     door_boxes,
@@ -87,6 +89,7 @@ from core.weapons import (
     load_names,
     read_ammo,
 )
+from tools.moments import LastMoments, Looks, version
 
 SECTIONS = ("you", "inputs", "enemies", "items", "map", "near")
 TRIGGERS = ("death", "stuck", "key", "floor")
@@ -105,7 +108,7 @@ parser.add_argument(
     help="also every card (but walls) this close to you",
 )
 parser.add_argument(
-    "--range", type=float, default=250, help="enemies this close to you (default 250)"
+    "--range", type=float, default=450, help="enemies this close to you (default 450)"
 )
 parser.add_argument(
     "--rate", type=float, default=30, help="samples per second (default 30)"
@@ -214,6 +217,9 @@ DEATH_AFTER = 2.0
 SPACE_BEFORE = 0.5  # hidden this soon after SPACE = probably an execution
 # ...and one that started right after SPACE: a boss's takes longer (level 4: 3.2 s - "YOU DIED", he wasn't)
 EXEC_AFTER = 4.0
+# a box no wall, door or glass has, this big (level 7's tables and chairs: the bot pushed at one for 5 s, no log told
+# what stood there) - at most THINGS_MOST of a kind, more is blood
+THING_LEAST, THING_MOST, THINGS_MOST = 12, 256, 40
 AFTER = {
     "death": 1.0,
     "stuck": 0.5,
@@ -300,9 +306,15 @@ def notify(text):
         pass
 
 
+VERSION = version()  # once: at the start, as the bot reads its code
+moments = LastMoments()  # your last seconds, told when you die
+looks = Looks()  # what stands still and changes its look
+
+
 def header(why):
     return (
         f"# tools/blackbox.py - {why}\n"
+        f"# {VERSION}\n"
         f"# {datetime.now():%Y-%m-%d %H:%M:%S}   parts: {','.join(sorted(what))}   rate {args.rate:g}/s"
         f"   range {args.range:g}"
         + (f"   near {args.near:g}" if args.near else "")
@@ -451,6 +463,35 @@ def weapon_name(frame):
     return names.get(frame, {}).get("name", f"frame {frame}")
 
 
+def odd_things(mem, cards, known):
+    """The boxes the walls' search doesn't know (level 7's tables): {layer/kind: boxes}."""
+    kinds = {}
+    for card in cards:
+        if card in known:
+            continue
+        try:
+            xy = (read_double(mem, card + X_OFF), read_double(mem, card + Y_OFF))
+            box = read_box(mem, card, xy)
+            layer = read_kind(mem, card, 0, 0x14)
+            kind = read_kind(mem, card, 0, 0x10)
+        except OSError:
+            continue
+        size = max(box[2] - box[0], box[3] - box[1])
+        if THING_LEAST <= size <= THING_MOST and box_far(xy, box) < THING_MOST / 2:
+            boxes = kinds.setdefault(f"{layer:#x}/{kind:#x}", set())
+            boxes.add(tuple(round(v) for v in box))
+    return {name: sorted(b) for name, b in kinds.items() if len(b) <= THINGS_MOST}
+
+
+def bot_guns(bot):
+    """The bot's map of the weapons (bot/arsenal.py): where, how many shots, what each is worth."""
+    told = []
+    for x, y, frame, shots, worth in bot.get("guns") or []:
+        left = "" if shots is None else f" {shots} left"
+        told.append(f"{weapon_name(frame)} ({x},{y}){left} = {worth:g}")
+    return ", ".join(told) or "none"
+
+
 def describe(card, you, look, lines, table):
     """One line about a card that matches an enemy rule, or None if it's too far / gone."""
     try:
@@ -515,6 +556,8 @@ wide_last = []  # the cards of the last WIDE look (see AROUND_DEATH)
 next_wide = 0
 last_path = [None, -math.inf]  # (its end, its first points), when told - see PATH_AHEAD
 last_learned = []  # the bumped cells last told
+last_guns = None  # the bot's map of the weapons last told (without what they're worth)
+last_note = ""  # how the bot's search for the ammo went last (core/ammo_watch.py)
 last_marks = []  # the bot's marked kinds of weapon last told (a boss's floor)
 last_crossed = []  # the doors the bot thinks stand open last told
 bot_sees = set()  # the enemies the bot thinks see you (its sight model), this sample
@@ -603,6 +646,11 @@ try:
                                 continue
                             xy = xy_of(card)
                             there.add(card)
+                            kind = read_kind(mem, card, 0, 0x10)
+                            picture = read_kind(mem, card, 0, 0xA0)
+                            changed = looks.seen(now, card, xy, kind, picture)
+                            if changed is not None:
+                                events.append(changed)
                             seen = movers.setdefault(card, [xy, now, 0, -math.inf])
                             step = math.dist(xy, seen[0])
                             seen[0] = xy
@@ -777,6 +825,7 @@ try:
                         watch.search_all()  # a new floor: its arrow may sit anywhere
                         arrows_told = []
                         movers.clear()  # its cards are new things in old spots
+                        looks.new_floor()
                         # every box as the game has it (left, top, right, bottom) - the walls, the doors, the
                         # glass - so a death by a wall can be checked against what's really there
                         found = box_cards(mem, shelf_cards(mem, records, 1024))
@@ -797,6 +846,11 @@ try:
                                         for box in window_boxes(mem, found)
                                     ],
                                     "cards": odd_boxes(mem, found),
+                                    "things": odd_things(
+                                        mem,
+                                        shelf_cards(mem, records, 1024),
+                                        set(found),
+                                    ),
                                 },
                                 separators=(",", ":"),
                             )
@@ -856,6 +910,14 @@ try:
                 + (" ".join(f"{x * 16},{y * 16}" for x, y in learned) or "none")
             )
             last_learned[:] = learned
+        # the bot's map of the weapons: which it knows, the shots it counted, what each is worth to it now
+        guns = [gun[:4] for gun in bot.get("guns") or []]
+        if guns != last_guns and bot:
+            events.append(f"bot weapons: {bot_guns(bot)}")
+            last_guns = guns
+        if bot.get("ammo_note") and bot["ammo_note"] != last_note:
+            last_note = bot["ammo_note"]
+            events.append(f"bot ammo search: {last_note}")
         # a boss's floor: the kinds the bot takes for his weapons; the doors it thinks stand open (someone went
         # through them)
         marks = sorted(bot.get("marks") or [])
@@ -899,6 +961,9 @@ try:
                     events.append(
                         "you're hidden (dead / loading / sitting on an enemy)"
                     )
+                    story = moments.story()
+                    if story is not None:
+                        events.append(story)
                     if last_you is not None:
                         cards = set(wide_last) | set(mem.cards if records else [])
                         events.append(
@@ -985,10 +1050,13 @@ try:
                     parts.append(f"look {spot(look)}  hand {hand:#x}")
                     if held_gun(hand, names):
                         # what the bot reads as your ammo (? = the links can't be read right now; "N*" = the
-                        # place the bot learned while playing - core/ammo_watch.py)
+                        # place the bot learned while playing - core/ammo_watch.py; "N~" = a full gun's less the
+                        # shots it counted)
                         ammo = read_ammo(mem)
                         if ammo is None and bot.get("ammo") is not None:
                             ammo = f"{bot['ammo']}*"
+                        elif ammo is None and bot.get("counted") is not None:
+                            ammo = f"{bot['counted']}~"
                         parts.append(f"ammo {'?' if ammo is None else ammo}")
                 if "inputs" in what:
                     parts.append(f"keys {' '.join(sorted(held)) or '-'}")
@@ -1023,6 +1091,8 @@ try:
                     details += near_text
                     near_text = []
                 sample = "  ".join(parts) + "".join(f"\n{line}" for line in details)
+                doing = (bot_kind or "-").split("#")[0].strip()
+                moments.add(now, you, doing, bot.get("line") or [])
 
                 # stuck: walking keys held, but you don't move
                 if held & WALKING:

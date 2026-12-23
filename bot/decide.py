@@ -20,12 +20,12 @@ from core.weapons import (
     gun_frame,
     gun_range,
     held_rank,
-    low_ammo,
     pictures,
 )
 
-from . import game
-from .act import GRAB_STUCK, reach_of
+from . import arsenal, breach, clearing, game
+from .act import GRAB_STUCK, READY, READY_UNKNOWN, reach_of
+from .arsenal import shots_left
 from .boxes import Plan
 from .config import (
     CAR_WAIT,
@@ -36,7 +36,6 @@ from .config import (
     GUN_RANGE,
     GUN_RANK,
     REACH,
-    RIFLE_AMMO,
     THROW_RANGE,
 )
 
@@ -61,6 +60,7 @@ ARROW_TRIES = 8
 SAME_ARROW = 24  # an arrow this close to a left one points at the same thing
 # a better weapon this many steps (16 each) of WALKING away, nobody in sight: swap - a chance on the way, not a trip
 SWAP_STEPS = 10
+REACH_STEPS = 60  # a weapon further than this is none
 # the floor clear: a better weapon this close goes up the stairs with you - every restart of the next floor
 # starts with it (the logs: up with a shotgun with 2 shells, three M16s left behind; 6 deaths at the next start)
 CLEAR_FAR = 400
@@ -102,6 +102,9 @@ HOLD_COVER = 1.5
 BLOCK_HIDES = 3
 BLOCK_FOR = 20.0
 HIDE_AGAIN = 1.0
+# on the way to a cover: the same one for this long at most while it's still out of their sight - the nearest one
+# changes with every step, and the bot ran to and fro in their line (the logs: 29 of 142 deaths on the way to one)
+HIDE_KEEP = 0.8
 # hiding from a gunman who walks at you: out of his sight from where he is this much later too (ahead_fire)
 HIDE_LEAD = 0.6
 # ...and no cover where one who sees you would see you up to COVER_PAST past SEES: out of his range by a step,
@@ -274,6 +277,10 @@ NO_PUNCH_NEAR = 320
 BACK_AFTER = 4.0
 STAIRS_BACK = 64
 IDLE_GAP = 0.5
+# one behind a door who walks to and fro there: the wait for him began again each time he left the door - so long
+# altogether at most, then in. Not waited for him for DOOR_FORGET: from 0 again
+DOOR_WAITS = 5.0
+DOOR_FORGET = 15.0
 # no weapon (bare hands, an empty gun), enemies left: a weapon before anything else - the cheapest walk, out
 # of sight - unless one stands this close (or runs at you), or lies knocked down by you to finish (the logs,
 # level 5: bare hands 329 s of 787, 41 s after a restart hunting and hiding with nothing; 9 of 15 deaths bare)
@@ -287,12 +294,23 @@ ARM_GUARD = 64
 # hand through the rest of them)
 SPARE_AT = 2
 SPARE_NEAR = 160
+# ...nobody came for this long: at them (one walked to and fro behind a wall, "coming" half the time - the simulator:
+# 80 s of standing there). Again only after SPARE_AGAIN
+SPARE_HOLD = 4.0
+SPARE_AGAIN = 10.0
+# still up after MISSES shots, a gunman who sees you: closer only from this near - each step is in his sight
+MISS_CLOSER = 120
+# they heard your shot: one of three who don't see you is there within COME_WITHIN (the logs) - into your gun. So
+# wait for them, when the best spot to shoot from is likelier to kill you than PATIENT
+COME_WITHIN = 2.5
+PATIENT = 0.06
+CLEAR_STEP = 7  # this close to a spot to shoot from (bot/clearing.py) = you're there
 # a long gun in hand: the gunmen first - one this many steps further than the nearest enemy still goes first
 HUNT_GUN_FIRST = 8
 # a bomb door standing (see.py BLAST_MOST), a loaded shotgun, nobody in sight: shoot it - the blast takes the room
 # behind it (the walkthrough, level 5: the door with the wires, shot from as far as you can). A spread gun only:
 # its shell swings the door, a bullet doesn't (the logs: 3 M16 shots at it 172 away, nothing; one shotgun shell
-# from 100 away blew it up) - while one stands, such a gun is the best one (see.py sort_weapons). From BOMB_SAFE
+# from 100 away blew it up) - while one stands, such a gun is the best one (bot/arsenal.py). From BOMB_SAFE
 # away from every bomb door at least (the video: the blast reached 80-90 out of the door, 12 short of you 100
 # away), within BOMB_REACH of the gun's reach, more across the door than along its wall (along it the shot hits
 # the wall), from outside the room (the side away from its other bomb doors - with one known, your side). Not
@@ -315,6 +333,12 @@ hold_until = 0.0  # in cover until then (HOLD_COVER after the last HIDING)
 door_dodge = None
 # {gunman: [when each hiding from him ended]} (see BLOCK_HIDES)
 hid_from = {}
+# the cover you run to, since when, when last (see HIDE_KEEP)
+hiding = {"spot": None, "since": 0.0, "last": -math.inf}
+# since when you stand over a spare weapon, when last (see SPARE_HOLD)
+spare_hold = {"since": 0.0, "last": -math.inf, "off": 0.0}
+# {enemy: (when last, how long)} you waited for him behind a door (see DOOR_WAITS)
+door_waits = {}
 # the gunman we show ourselves to, since when we stand in his sight (inf = not out yet), tries per gunman (LURE_FOR)
 lure_card = None
 lure_at = math.inf
@@ -442,7 +466,7 @@ def for_boss_upstairs(eyes, you):
     (one in hand with BOSS_SHOTS shots left) or none here. Not ours put down almost empty."""
     need = boss_needs(eyes.scene)
     held = held_frame(eyes.hand)
-    left = shots_left(eyes, held) if eyes.gun else None
+    left = shots_left(eyes)
     if not need or (held in need and (left is None or left >= BOSS_SHOTS)):
         return None
     # the kinds for him that hold more than the one in hand has left
@@ -453,22 +477,18 @@ def for_boss_upstairs(eyes, you):
         if (
             frame not in kinds
             or any(math.dist((x, y), spot) < MARKED_NEAR for spot in eyes.out_of_reach)
-            or any(math.dist((x, y), spot) < GRAB_SAME for spot in eyes.low_guns)
+            or any(
+                gun[3] is not None
+                and gun[3] < BOSS_SHOTS
+                and math.dist((x, y), gun[:2]) < GRAB_SAME
+                for gun in eyes.left_guns
+            )
         ):
             continue
         steps = walk_steps(you, (x, y), eyes.blocked, BRING_STEPS)
         if steps is not None and steps < best_steps:
             best, best_steps = (x, y), steps
     return best
-
-
-def shots_left(eyes, frame):
-    """Shots left in the gun in hand (frame): the ammo read - else its magazine less its shots since you took it
-    (a Double Barrel's can't be read). None: not known."""
-    if frame is None or eyes.ammo is not None:
-        return eyes.ammo
-    full = game.names[frame].get("ammo")
-    return None if full is None else max(full - eyes.fired_with, 0)
 
 
 def flee_point(mine, his, fire, weapons):
@@ -517,7 +537,7 @@ def arrow_reach(eyes, xy, now):
 
 def weapon_under(eyes, you):
     """Does a weapon lie within GRAB_STUCK? Then the right button takes it - it doesn't throw what you hold."""
-    spots = [w[:2] for w in eyes.weapons] + eyes.empty_guns
+    spots = [w[:2] for w in eyes.weapons + eyes.left_guns]
     return any(math.dist(xy, you) < GRAB_STUCK for xy in spots)
 
 
@@ -637,6 +657,28 @@ def waited(card, there, now):
     return now - waiting_since > AMBUSH_WAIT
 
 
+def door_waited(card, now):
+    """Did you wait DOOR_WAITS for this one behind a door already? (called every frame you do)"""
+    last, long = door_waits.get(card, (-math.inf, 0.0))
+    if now - last > DOOR_FORGET:
+        long = 0.0
+    elif now - last < IDLE_GAP:
+        long += now - last
+    door_waits[card] = (now, long)
+    return long > DOOR_WAITS
+
+
+def held_on(now):
+    """Stand over a spare weapon any longer? (called every frame you do) - SPARE_HOLD at most, then not for
+    SPARE_AGAIN."""
+    if now - spare_hold["last"] > IDLE_GAP:
+        spare_hold["since"] = now
+    spare_hold["last"] = now
+    if now - spare_hold["since"] > SPARE_HOLD:
+        spare_hold["off"] = now + SPARE_AGAIN
+    return now >= spare_hold["off"]
+
+
 def shunned_now(eyes, xy, now):
     """Was the walk to the weapon at xy given up under a gunman's eyes lately, and someone still sees it?"""
     when = shunned.get((eyes.scene, cell_of(xy)))
@@ -679,10 +721,30 @@ def cheapest_walk(eyes, you, spots):
     return min(spots, key=walk_cost)
 
 
-def rifle(eyes):
-    """A gun in hand holding RIFLE_AMMO shots or more (the M16 - see config.py)?"""
-    frame = gun_frame(eyes.hand, game.names) if eyes.gun else None
-    return game.names.get(frame, {}).get("ammo", 0) >= RIFLE_AMMO
+def gun_gap(eyes):
+    """Seconds between two shots of the gun in your hand."""
+    info = game.names.get(gun_frame(eyes.hand, game.names), {})
+    return max(
+        (READY.get(pic, READY_UNKNOWN) for pic in pictures(info, "hand")),
+        default=READY_UNKNOWN,
+    )
+
+
+def door_plan(eyes, you, goal, now, time_left):
+    """The Plan for a shut door with gunmen behind it on the way to goal, or None (bot/breach.py)."""
+    if eyes.boss_floor == eyes.scene:
+        return None
+    door = breach.plan(eyes, you, goal, now, time_left == 0)
+    if door is None:
+        return None
+    spot, what = door
+    pushing = spot == breach.state.push
+    return Plan(
+        goal=spot,
+        close_enough=0 if pushing else CLEAR_STEP,
+        stand=not pushing,
+        text=f"{what} {math.dist(spot, you):3.0f} away",
+    )
 
 
 def spread(eyes):
@@ -818,6 +880,10 @@ def decide(eyes, hands, now):
         # another weapon in hand: its own clicks count. After a restart too: the same kind, a new one (the logs:
         # an M16 clicked empty, the restart's full one taken for empty - swapped for a bat)
         hands.dry_presses = 0
+    if eyes.restarted_at != last_restart:
+        # the doors are shut again, everyone's back
+        breach.reset()
+        clearing.reset()
     last_restart = eyes.restarted_at
     if eyes.gun and (
         hands.dry_presses >= DRY_EMPTY
@@ -865,6 +931,9 @@ def decide(eyes, hands, now):
             or (no_punch and eyes.hand in EMPTY_HANDS)
         )
     ]
+    # nor one with no way to it: thrown behind a counter, into a wall's edge
+    there = arsenal.reachable(eyes, [w[:2] for w in weapons], REACH_STEPS)
+    weapons = [w for w in weapons if w[:2] in there]
     enemy_far = math.dist(target_xy, you) if target_xy is not None else math.inf
     time_left = hands.ready_at - now if hands.ready_at > now else 0
     # who sees you: the gunmen and the sitters, from where you stand (glass hides you - they don't shoot
@@ -1023,23 +1092,31 @@ def decide(eyes, hands, now):
                     text=f"RUNNING from the boss {boss_far:3.0f} away - nothing that hurts him",
                 )
 
+    if loaded and not boss_here:
+        # the door just gave way (bot/breach.py) - act() shoots whoever it sees meanwhile
+        back = breach.backing(eyes, you, now)
+        if back is not None:
+            return Plan(
+                goal=back,
+                close_enough=CLEAR_STEP,
+                text=f"BACK BEHIND THE WALL {math.dist(back, you):3.0f} away",
+            )
+        if not gunmen and (target_xy is None or eyes.behind_door):
+            spot = breach.hold(eyes, you, now, bool(coming))
+            if spot is not None:
+                return Plan(
+                    goal=spot,
+                    close_enough=CLEAR_STEP,
+                    stand=True,
+                    text=f"OFF THE DOOR, they come {math.dist(spot, you):3.0f} away",
+                )
+
     grab = None
     if eyes.gun:
-        # ammo None = can't read it now: keep the gun. Almost empty (under half the magazine): any gun lying
-        # around is better
-        if eyes.ammo == 0:
-            held = 0
-        elif eyes.bombs and spread(eyes):
-            held = GUN_RANK + 2  # for the bomb door (see BOMB_SAFE)
-        elif low_ammo(
-            eyes.hand, shots_left(eyes, gun_frame(eyes.hand, game.names)), game.names
-        ):
-            # (unread: its magazine less the shots since you took it)
-            held = GUN_RANK - 1
-        elif rifle(eyes):
-            held = GUN_RANK + 1  # (see config.RIFLE_AMMO)
-        else:
-            held = GUN_RANK
+        # what it's worth with the shots it has left (bot/arsenal.py) - 0: empty
+        held = arsenal.held_worth(eyes)
+        if held and eyes.bombs and spread(eyes):
+            held = math.inf  # for the bomb door (see BOMB_SAFE)
     else:
         held = 0 if eyes.hand in EMPTY_HANDS else held_rank(eyes.hand, game.names)
         if (
@@ -1093,10 +1170,12 @@ def decide(eyes, hands, now):
         clear = not eyes.still and eyes.car is None
         for x, y, rank in sorted(weapons, key=lambda w: math.dist(w[:2], you)):
             if (
-                rank > held
+                rank >= held + arsenal.SWAP_GAIN
+                and not arsenal.swapped_enough(eyes, (x, y))
                 # not where a gunman sees it: a swap isn't worth a bullet (the logs: a Double Barrel 15 away, a
-                # Double Barrel guy 75 from it - shot on the way). With empty hands anything goes (above)
-                and (armed or cell_of((x, y)) not in eyes.fire)
+                # Double Barrel guy 75 from it - shot on the way; a loaded shotgun, an M16 in a doorway under two
+                # gunmen's eyes - shot over it). With empty hands anything goes (above)
+                and cell_of((x, y)) not in eyes.fire
                 and (
                     target_xy is None
                     or (
@@ -1182,7 +1261,7 @@ def decide(eyes, hands, now):
         return Plan(
             grab=grab,
             goal=grab,
-            close_enough=GRAB_REACH,
+            close_enough=arsenal.grab_stop(eyes, grab),
             text=f"GRABBING {math.dist(grab, you):3.0f} away",
         )
 
@@ -1217,6 +1296,16 @@ def decide(eyes, hands, now):
             spot = cover(you, near | far_fire(eyes, gunmen), avoid) or cover(
                 you, near, avoid
             )
+            # the one you're on your way to, while nobody sees it (see HIDE_KEEP)
+            old = hiding["spot"]
+            if (
+                old is not None
+                and now - hiding["last"] < IDLE_GAP
+                and now - hiding["since"] < HIDE_KEEP
+                and cell_of(old) not in near | avoid
+                and math.dist(old, you) > CORNER_NEAR
+            ):
+                spot = old
         if spot is None and gunmen:
             spot = cover(you, eyes.fire, avoid)
         # cover at hand: a throw only with another weapon close by, out of their sight - a miss leaves you bare
@@ -1254,6 +1343,9 @@ def decide(eyes, hands, now):
             )
         if spot is not None and not (melee_close or gunman_close or went_in):
             hold_until = now + HOLD_COVER
+            if spot != hiding["spot"] or now - hiding["last"] > IDLE_GAP:
+                hiding.update(spot=spot, since=now)
+            hiding["last"] = now
             for card in gunmen:
                 times = hid_from.setdefault(card, [])
                 if times and now - times[-1] < HIDE_AGAIN:
@@ -1352,8 +1444,28 @@ def decide(eyes, hands, now):
             return Plan(
                 grab=arm,
                 goal=arm,
-                close_enough=GRAB_REACH,
+                close_enough=arsenal.grab_stop(eyes, arm),
                 text=f"ARMING: to a weapon {math.dist(arm, you):3.0f} away, "
+                f"{len(eyes.still)} enemies left",
+            )
+    if held and eyes.still and target_xy is None and not gunmen and not coming:
+        # nobody about: a weapon that much better than yours is worth a longer walk (bot/arsenal.py worth_the_walk) -
+        # a gun for a bat, a full one for 2 shells and five of them left (you: "not 5 shots and at 3 enemies")
+        better = [
+            w
+            for w in weapons
+            if math.dist(w[:2], you) < ARM_FAR
+            and cell_of(w[:2]) not in eyes.fire
+            and not arsenal.swapped_enough(eyes, w[:2])
+        ]
+        trip = arsenal.worth_the_walk(eyes, better, held)
+        if trip is not None:
+            fetching.update(xy=trip, scene=eyes.scene)
+            return Plan(
+                grab=trip,
+                goal=trip,
+                close_enough=arsenal.grab_stop(eyes, trip),
+                text=f"ARMING BETTER: to a weapon {math.dist(trip, you):3.0f} away, "
                 f"{len(eyes.still)} enemies left",
             )
     # the gunman who keeps sending you into cover (see BLOCK_HIDES): round his corner, then in at him
@@ -1432,10 +1544,11 @@ def decide(eyes, hands, now):
             close_enough=0,
             text=f"GOING IN at a gunman in the way {math.dist(goal, you):3.0f} away",
         )
-    left = shots_left(eyes, gun_frame(eyes.hand, game.names)) if loaded else None
+    left = shots_left(eyes) if loaded else None
     if (
         left is not None
         and 0 < left <= SPARE_AT
+        and now >= spare_hold["off"]
         and len(eyes.still) > left
         and eyes.boss_floor != eyes.scene
         and (target_xy is not None or coming)
@@ -1460,7 +1573,7 @@ def decide(eyes, hands, now):
                 text=f"OVER A SPARE WEAPON {math.dist(spare, you):3.0f} away - {left} shot(s) "
                 f"left, {len(eyes.still)} enemies",
             )
-        if spare is not None:
+        if spare is not None and held_on(now):
             return Plan(
                 stand=True,
                 text=f"HOLDING OVER A SPARE WEAPON - {left} shot(s) left, they come",
@@ -1498,6 +1611,10 @@ def decide(eyes, hands, now):
                     close_enough=0,
                     text=f"BACKING from a door, an enemy {enemy_far:3.0f} away coming",
                 )
+        if loaded and eyes.behind_door and not eyes.lying and not gunmen:
+            door = door_plan(eyes, you, target_xy, now, time_left)
+            if door is not None:
+                return door
         if (
             loaded
             and (eyes.behind_door or door_dodge == eyes.target)
@@ -1547,12 +1664,15 @@ def decide(eyes, hands, now):
             and not eyes.lying
             and not [card for card in gunmen if card != eyes.target]
             and not waited(eyes.target, True, now)
+            and not door_waited(eyes.target, now)
         ):
             # someone behind a door, a loaded gun: walking into the door opens it in front of his gun or into his
             # swing (the logs: into a door at an M16 guy 122 away, at a shotgun guy 58 away, at a bat guy 121 -> 16
             # away - dead every time). Wait, he comes through it into your shot - AMBUSH_WAIT at most, then in
             # anyway. Not when another gunman sees you: standing there he shoots you
             return Plan(
+                goal=breach.hold_spot(eyes, you, now),
+                close_enough=CLEAR_STEP,
                 stand=True,
                 text=f"WAITING for one behind a door {enemy_far:3.0f} away, "
                 f"{AMBUSH_WAIT - (now - waiting_since):.1f} s",
@@ -1632,6 +1752,18 @@ def decide(eyes, hands, now):
             close = SHOOT_FROM * reach
             if target_sees and eyes.target in eyes.shooters:
                 close = max(close, enemy_far)
+            if gunmen and not boss_here:
+                # act() shoots at him all the way there
+                stand = clearing.better_stand(eyes, you, gun_gap(eyes))
+                if stand is not None:
+                    return Plan(
+                        goal=stand,
+                        close_enough=CLEAR_STEP,
+                        sneak=True,
+                        text=f"STEPPING ASIDE from {len(gunmen)} gunman(s), {enemy_far:3.0f} away",
+                    )
+                if len(gunmen) > 1 or (target_sees and enemy_far > MISS_CLOSER):
+                    missed = False
             return Plan(
                 goal=target_xy,
                 close_enough=REACH if missed else close,
@@ -1720,7 +1852,8 @@ def decide(eyes, hands, now):
         for card in eyes.only_shot:
             pool.pop(card, None)
         if not pool and eyes.only_shot:
-            guns = [w for w in weapons if w[2] >= GUN_RANK - 1]
+            loaded_guns = arsenal.guns(eyes)
+            guns = [w for w in weapons if w[:2] in loaded_guns]
             gun = cheapest_walk(eyes, you, safe_weapons(eyes, guns, lately, now))
             if gun is not None:
                 fetching.update(xy=gun, scene=eyes.scene)
@@ -1754,6 +1887,35 @@ def decide(eyes, hands, now):
 
         card = min(pool, key=hunt_cost)
         goal = pool[card]
+        if armed and card in eyes.sight and not boss_here:
+            # a gunman: not at him - to where the shot at one of them costs the least (bot/clearing.py)
+            shot = clearing.shot_spot(eyes, you, gun_gap(eyes), now)
+            if shot is not None and math.dist(shot[0], you) <= CLEAR_STEP:
+                clearing.seen_nobody(eyes, shot[0], now)
+                shot = clearing.shot_spot(eyes, you, gun_gap(eyes), now)
+            if (
+                shot is not None
+                and shot[2] > PATIENT
+                and now - eyes.shot_at < COME_WITHIN
+            ):
+                return Plan(
+                    stand=True,
+                    text=f"LETTING them come, {COME_WITHIN - (now - eyes.shot_at):.1f} s",
+                )
+            # a shut door on the way there: the cone first (bot/breach.py)
+            way_to = shot[0] if shot is not None else goal
+            door = door_plan(eyes, you, way_to, now, time_left)
+            if door is not None:
+                return door
+            if shot is not None:
+                spot, card, _ = shot
+                return Plan(
+                    goal=spot,
+                    close_enough=CLEAR_STEP,
+                    sneak=True,
+                    text=f"TO A SHOT at a gunman {math.dist(pool.get(card, goal), you):3.0f} away, "
+                    f"from {math.dist(pool.get(card, goal), spot):3.0f}",
+                )
         if not armed and card in eyes.shooters and card not in eyes.only_shot:
             # a gunman behind a wall: walking in, he'd see you first - wait for him round the corner of his
             # room (he comes, or you go in from there: throwing distance, the shortest way in his sight). Not one
@@ -1792,7 +1954,7 @@ def decide(eyes, hands, now):
     # go without her - the wiki)
     after_fight = boss_here and eyes.cleared_at > eyes.arrived_at and not eyes.still
     # (frame: the gun in hand, from the boss's part above)
-    left = shots_left(eyes, frame)
+    left = shots_left(eyes)
     reknock = frame is not None and (left is None or left > 0)
     if after_fight and now - eyes.cleared_at < RISE_WAIT and reknock:
         # not right by him: up, he hits before the gun is ready (the logs: knocked down 28 away, the bot stood by)

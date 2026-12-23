@@ -13,7 +13,7 @@ from core.hands import (
     release_left,
     release_right,
 )
-from core.weapons import gun_frame, gun_range, throw_wait
+from core.weapons import gun_frame, gun_range, held_gun, held_rank, throw_wait
 
 from . import game
 from .config import (
@@ -41,6 +41,7 @@ READY = {
     0xF: 0.40,  # lead pipe
     0x16C: 0.35,  # the briefcase (one swing 0.27 s)
     0x39: 0.13,  # M16 (a click = one bullet)
+    0xB1: 0.13,  # Uzi (as the M16 - its fire picture shows as short)
     0x40: 0.40,  # Shotgun
     0x64: 0.20,  # Double Barrel
     0x14A: 0.20,  # Double Barrel too (its other hand picture, fires 0x150 / 0x151)
@@ -295,6 +296,15 @@ def throw_shown(hands, eyes, now):
             print(f"\nTHROW: none {rested:.2f} s after a swing, waits {lock:.2f} s")
 
 
+def swap_shown(hands, eyes):
+    """Another weapon in your hand since the last grab press: one more swap there (see arsenal.py SWAPS_MOST)."""
+    if hands.swap_press is None or eyes.hand == hands.swap_press[1]:
+        return
+    if held_gun(eyes.hand, game.names) or held_rank(eyes.hand, game.names) is not None:
+        eyes.swaps.append(hands.swap_press[0])
+    hands.swap_press = None
+
+
 def let_go(hands, now):
     """Let go of every button whose time is up."""
     if hands.release_at is not None and now >= hands.release_at:
@@ -333,12 +343,20 @@ def shoot_bomb(plan, eyes, hands, now):
         eyes.next_walls = min(eyes.next_walls, now + BOMB_SEEN)
 
 
+def closest(eyes, xy):
+    """Is the weapon at xy the closest one to you?"""
+    far = math.dist(xy, eyes.you) - GRAB_SAME
+    lying = eyes.floor_weapons + eyes.left_guns
+    return not any(math.dist(w[:2], eyes.you) < far for w in lying)
+
+
 def act(plan, eyes, hands, now):
     """The buttons: aim at the target and hit him, right click what the plan wants to grab."""
     swing_started(hands, eyes, now)
     if eyes.hand != hands.hand_seen:
         hands.hand_seen, hands.hand_since = eyes.hand, now
     throw_shown(hands, eyes, now)
+    swap_shown(hands, eyes)
     if plan.shoot is not None:
         shoot_bomb(plan, eyes, hands, now)
     elif eyes.target is not None:
@@ -393,6 +411,8 @@ def act(plan, eyes, hands, now):
         and hands.right_up_at is None
         and now >= hands.next_grab
         and (not eyes.gun or now >= hands.ready_at)
+        # another weapon closer to you: the game would take that one more often (see arsenal.py PILE)
+        and (reach == GRAB_STUCK or closest(eyes, plan.grab))
     ):
         press_right(game.mem, game.mem_rw)
         hands.right_up_at = now + HOLD
@@ -404,6 +424,15 @@ def act(plan, eyes, hands, now):
             None,
         )
         hands.grab_from = (eyes.you, eyes.hand, rank)
+        hands.swap_press = (
+            None if eyes.hand in EMPTY_HANDS else (plan.grab, eyes.hand)
+        )
+        # (a gun for one of its own kind: the hand won't show the swap - bot/arsenal.py swapped_same)
+        gun = next(
+            (w for w in eyes.floor_weapons if math.dist(w[:2], plan.grab) < GRAB_SAME),
+            None,
+        )
+        eyes.pressed_for = None if gun is None else (*gun, now)
     # the swap came and you're off the old weapon (it lies where you pressed): a throw now throws, no need to
     # wait out GRAB_COOLDOWN (the logs: a golf club for the M16, the throw at a shotgun guy 69 away held up,
     # thrown at 52 - shot)

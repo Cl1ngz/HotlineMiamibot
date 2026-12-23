@@ -3,7 +3,7 @@
 import math
 import struct
 
-from .enemies import is_ghost, shelf_cards
+from .enemies import is_ghost, matches, shelf_cards
 from .memory import X_OFF, Y_OFF, read_bytes, read_double, read_kind, read_u32
 
 # wall pieces are 32 long, the next piece sits 32 further
@@ -29,6 +29,9 @@ WINDOWS = (0x1B, 0x7E)
 # other levels' glass has other pictures (level 3's yellow walls: the bot hid from gunmen behind them as if they
 # were doors) - but every pane so far is 8 thick, every door 4: a plank this thick is glass, whatever its picture
 GLASS_THIN = (6, 12)
+# not a door: a hidden plank in a real door's doorway (its card's kind) - it lets you in and never back out (the
+# logs: level 5's and 7's front doors, 101 times in, never out, there the real door doesn't give way)
+ONE_WAY = (0xC7,)
 # a door's card +0x78: the angle its plank is turned from where it lies shut (degrees, counter-clockwise on the
 # screen - the game's way), 0 shut (helpers_for_me/door_angle: shut 0, walked through 132, back 11). The card
 # sits at the hinge. Its box never changes - this does
@@ -198,6 +201,22 @@ def can_see(a, b, lines):
     return not any(crosses(a, b, q1, q2) for q1, q2 in lines)
 
 
+def one_way_boxes(mem, cards):
+    """Boxes of the planks that let you in and never out (ONE_WAY) - the ones still there."""
+    boxes = set()
+    for card in cards:
+        try:
+            if read_kind(mem, card, 0, 0x10) not in ONE_WAY:
+                continue
+            if is_ghost(card, read_u32(mem, card)):
+                continue
+            xy = (read_double(mem, card + X_OFF), read_double(mem, card + Y_OFF))
+            boxes.add(read_box(mem, card, xy))
+        except OSError:
+            continue
+    return sorted(boxes)
+
+
 def door_boxes(mem, cards):
     """Boxes of every door on the floor - a thin plank that isn't a wall piece or glass. Real doors AND fake
     ones: which one never opens, only pushing it tells (hmbot remembers those in doors.json, core/scenes.py).
@@ -287,6 +306,8 @@ def plank_boxes(mem, cards, glass):
         try:
             if read_kind(mem, card, 0, 0x14) == WALL:
                 continue
+            if read_kind(mem, card, 0, 0x10) in ONE_WAY:
+                continue
             xy = (read_double(mem, card + X_OFF), read_double(mem, card + Y_OFF))
             box = read_box(mem, card, xy)
             window = read_kind(mem, card, 1, 0x10) in WINDOWS or looks_like_glass(box)
@@ -325,6 +346,8 @@ def door_cards(mem, cards):
             if read_kind(mem, card, 0, 0x14) == WALL:
                 continue
             if is_ghost(card, read_u32(mem, card)):
+                continue
+            if read_kind(mem, card, 0, 0x10) in ONE_WAY:
                 continue
             xy = (read_double(mem, card + X_OFF), read_double(mem, card + Y_OFF))
             box = read_box(mem, card, xy)
@@ -411,6 +434,30 @@ def box_cards(mem, cards):
         if wall or window or looks_like_door(box):
             found.append(card)
     return found
+
+
+# a piece of furniture is this big at most, and lies this close to its card's place - else its box is junk
+FURNITURE_MOST = 256
+
+
+def furniture_boxes(mem, cards, rules):
+    """Boxes of the furniture that isn't in the walls' layer (addresses.json "furniture": level 7's tables and
+    chairs - the logs: nobody ever walked over them, the bot pushed at one for 5 s on its way out)."""
+    boxes = set()
+    for card in cards:
+        if not any(matches(mem, card, *rule) for rule in rules):
+            continue
+        try:
+            if is_ghost(card, read_u32(mem, card)):
+                continue
+            xy = (read_double(mem, card + X_OFF), read_double(mem, card + Y_OFF))
+            box = read_box(mem, card, xy)
+        except OSError:
+            continue
+        big = max(box[2] - box[0], box[3] - box[1])
+        if big <= FURNITURE_MOST and box_far(xy, box) < FURNITURE_MOST / 2:
+            boxes.add(box)
+    return sorted(boxes)
 
 
 def read_box(mem, card, xy):

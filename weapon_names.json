@@ -69,11 +69,16 @@
   },
   "9": {
     "name": "Uzi",
-    "kind": "gun"
+    "kind": "gun",
+    "hand": "0xb1",
+    "fire": "0xb2",
+    "enemy": ["0x328", "0x329", "0x32a"]
   },
   "10": {
     "name": "Magnum",
-    "kind": "gun"
+    "kind": "gun",
+    "hand": "0xaf",
+    "fire": "0xb0"
   },
   "11": {
     "name": "Scorpion",

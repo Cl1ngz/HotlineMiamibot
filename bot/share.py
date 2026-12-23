@@ -1,8 +1,13 @@
 # https://github.com/Cl1ngz/HotlineMiamibot
 # bot/share.py - what the bot is doing: the status line, and a small file for tools/radar.py
 import json
+import math
 import os
 import time
+
+from core.danger import sees
+
+from . import arsenal, game
 
 # what the bot is doing, for tools/radar.py (the same name is in tools/radar.py) - rewritten this often
 NOW_FILE = "/tmp/hmbot_now.json"
@@ -39,12 +44,28 @@ def share(plan, eyes, legs):
         "crossed": sorted([round(v) for v in box] for box in open_doors(eyes)),
         # the ammo the bot goes by (None: not known) - for tools/blackbox.py when it can't read it itself
         "ammo": eyes.ammo if eyes.gun else None,
+        # ...a full gun's less the shots since you took it, how the search for the real number goes, and the map of the
+        # weapons lying about (bot/arsenal.py)
+        "counted": arsenal.shots_left(eyes),
+        "ammo_note": game.ammo_watch.note if game.ammo_watch is not None else "",
+        "guns": arsenal.told(eyes),
+        # how far each gunman who has you in his line is (the deaths: how many, for how long)
+        "line": in_line(eyes),
     }
     with open(NOW_FILE + ".tmp", "w") as f:
         json.dump(data, f)
     os.replace(
         NOW_FILE + ".tmp", NOW_FILE
     )  # the swap is instant: the radar sees the old file or the new one
+
+
+def in_line(eyes):
+    """How far each gunman who sees you is."""
+    return [
+        round(math.dist(xy, eyes.you))
+        for xy in eyes.shooters.values()
+        if sees(xy, eyes.you, eyes.line_rows)
+    ]
 
 
 def open_doors(eyes):

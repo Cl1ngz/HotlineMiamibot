@@ -12,17 +12,17 @@ from .hands import KEY_A, KEY_D, KEY_S, KEY_W, key_down, key_up
 DEAD_ZONE = 4
 
 
-def keys_toward(you, point):
-    """The keys that walk from you toward point, as a set."""
+def keys_toward(you, point, off=DEAD_ZONE):
+    """The keys that walk from you toward point, as a set - an axis you're at most `off` from it on needs none."""
     dx, dy = point[0] - you[0], point[1] - you[1]
     keys = set()
-    if dx > DEAD_ZONE:
+    if dx > off:
         keys.add(KEY_D)
-    elif dx < -DEAD_ZONE:
+    elif dx < -off:
         keys.add(KEY_A)
-    if dy > DEAD_ZONE:
+    if dy > off:
         keys.add(KEY_S)
-    elif dy < -DEAD_ZONE:
+    elif dy < -off:
         keys.add(KEY_W)
     return keys
 

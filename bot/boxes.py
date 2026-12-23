@@ -33,13 +33,16 @@ class Eyes:
     # the walls' and the glass's cells alone, without the cells learned solid (walk.py WALLED_IN)
     box_blocked: set = field(default_factory=set)
     weapons: list = field(default_factory=list)
-    # our empty guns: where they lie (never pick them up again), our almost empty ones (only with empty hands),
-    # and the one that just left the hand (frame, when, empty?) - it lands a moment later; the guns on the floor
-    # at the last scan {(x, y, frame)}
-    empty_guns: list = field(default_factory=list)
-    low_guns: list = field(default_factory=list)
+    # the map of the guns (bot/arsenal.py): the ones that left your hand on this floor [(x, y, frame, shots)], the
+    # one that just left it (frame, when, shots) - it lands a moment later, the guns on the floor at the last scan
+    # {(x, y, frame)}, the gun the last grab press was for (x, y, frame, when)
+    left_guns: list = field(default_factory=list)
+    left_gone: dict = field(default_factory=dict)  # {gun: not there since}
     lost_gun: tuple | None = None
     floor_guns: set = field(default_factory=set)
+    pressed_for: tuple | None = None
+    # where you swapped a weapon for another one on this floor (see arsenal.py SWAPS_MOST)
+    swaps: list = field(default_factory=list)
     # weapons walk() couldn't get to (pushed at them, didn't move): where they lie - skipped on this floor
     out_of_reach: list = field(default_factory=list)
     # {cell: until when} goals walk() found no way to (behind glass, a door that never opens) - decide() leaves them
@@ -71,6 +74,14 @@ class Eyes:
     # the wall boxes of the last read (a bomb took some: see.py blasted), the bomb doors standing (bombs.json)
     wall_boxes: set = field(default_factory=set)
     bombs: list = field(default_factory=list)
+    # the planks that let you in and never out (core/walls.py ONE_WAY), did you come in by one since the floor's
+    # start - and the ones that are a wall now because of it (see.py lock_behind)
+    one_way: list = field(default_factory=list)
+    came_in: bool = False
+    locked: list = field(default_factory=list)
+    # the cards of the furniture outside the walls' layer (core/walls.py furniture_boxes) and the cells it takes
+    furniture: list = field(default_factory=list)
+    furniture_blocked: set = field(default_factory=set)
     # {door / pane box: picture} (see.py is_bomb)
     plank_pics: dict = field(default_factory=dict)
     # {box: [card, ...]} of the doors; {box: (hinge, end)} their planks as they stand, {box: angle} (see.py
@@ -118,6 +129,9 @@ class Eyes:
     ammo: int | None = None
     # shots from the gun in hand since you took it (its ammo can't always be read - decide.py counts them off)
     fired_with: int = 0
+    shot_at: float = -math.inf  # when your gun fired last (they hear it)
+    # your card was gone for less than a pause (hmbot.py BLIP) before this frame - a shot does that
+    blinked: bool = False
     you_seen_at: float = (
         -math.inf
     )  # when see() last found you (every shot hides your card for a frame)
@@ -182,6 +196,7 @@ class Eyes:
     # {card: his +0xA0 picture} of the shooters - which gun he holds (decide.py enemy_reach)
     pictures: dict = field(default_factory=dict)
     sight: dict = field(default_factory=dict)
+    far_sight: dict = field(default_factory=dict)  # {card: the cells within SHOT_FAR}
     fire: set = field(default_factory=set)
     crossfire: set = field(default_factory=set)  # the cells two or more of them see
     sight_lines: list = field(default_factory=list)
@@ -201,6 +216,8 @@ class Hands:
     next_grab: float = 0
     # where you stood and what you held at the last grab press (the old weapon lies there after a swap)
     grab_from: tuple | None = None
+    # the last grab press with a weapon in hand: (the weapon's spot, your hand then)
+    swap_press: tuple | None = None
     mounted_until: float = 0  # until when we think you sit on an enemy
     # a swing: your hand when we pressed (None = not waiting), when the weapon is ready again, and the hand
     # at rest - when the hand shows it again the swing is over and we may press again
@@ -262,6 +279,7 @@ class Legs:
     path: list | None = None
     next_plan: float = 0
     planned_at: float = -math.inf
+    planned_for: tuple | None = None  # the goal then
     held: set = field(default_factory=set)  # WASD keys held now
     learned: dict = field(
         default_factory=dict
@@ -316,6 +334,8 @@ class Plan:
     stand: bool = False
     # at the goal tap SPACE: sit on the one who fell there (decide.py FINISH_FOR)
     finish: bool = False
+    # the way keeps out of every gunman's sight, a loaded gun in hand too (bot/clearing.py)
+    sneak: bool = False
     # what the arrow points at is TAKEN with the right button (the girl after the boss, decide.py)
     take: bool = False
     # aim here and shoot, not at the target (a bomb door from afar - decide.py bomb_plan)

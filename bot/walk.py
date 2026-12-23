@@ -5,7 +5,7 @@ import math
 from core.legs import hold, keys_toward, next_point
 from core.path import CELL, HALF, blocked_cells, cell_of, find_path, middle
 from core.scenes import save_doors, save_solid, save_trust
-from core.walls import box_far, by_door_end, can_see, crosses_box, door_at
+from core.walls import box_far, by_door_end, can_see, crosses_box, door_at, touches
 
 from . import game
 from .act import USE_LOOK, USE_REACH
@@ -15,6 +15,12 @@ STAIRS_SIZE = (
     16  # walk around lit stairs that aren't the goal (stepping on them = another floor)
 )
 REPLAN = 0.5  # seconds between two searches for the way
+# ...at once for another goal, this far from the last search's (the logs: 158 times "HIDING from a gunman", every
+# fourth kept to the old way, at him, for 0.2-0.5 s)
+NEW_GOAL = 24
+# pushing along the way and not moving this long: your side catches a wall's end - line up with the way to the pixel
+# (DEAD_ZONE in core/legs.py lets you walk a few off it)
+LINE_UP_AFTER = 0.05
 # nobody left: the way past the wall pieces wins when the usual one is longer by more than this (in cells).
 # Not much: the usual one went round the floor's edge, 4 cells longer, into a wall the map doesn't know
 # (the logs: to the metro's car, stuck at (40, 176) 0.6 s - Jacket threw up 100 short of the car)
@@ -159,13 +165,23 @@ def walk(plan, eyes, legs, now):
             math.dist(goal, you) < STRAIGHT
             and can_see(you, goal, eyes.lines)
             and now >= legs.straight_off
+            # nor round a wall's end: your middle sees it, your side pushes at the wall (stepping out of a doorway)
+            and (not plan.sneak or cell_of(you) == cell_of(goal))
             # not through a bomb door (see.py BLAST_MOST) - the way goes round it. Nor over a way out
             and not any(crosses_box(you, goal, box) for box in eyes.bombs + ways_out)
         ):
             keys = keys_toward(you, goal)  # the last bit: straight there, no path
             straight = True
         else:
-            if now >= legs.next_plan or legs.planned_at < eyes.arrived_at:
+            new_goal = (
+                legs.planned_for is None or math.dist(goal, legs.planned_for) > NEW_GOAL
+            )
+            if (
+                now >= legs.next_plan
+                or legs.planned_at < eyes.arrived_at
+                or new_goal
+            ):
+                legs.planned_for = goal
                 # forget the old bumps, walk around the rest - and a fake door found to be real (see.py)
                 fakes = blocked_cells(
                     [tuple(box) for box in game.fake_doors.get(eyes.scene, [])]
@@ -193,7 +209,8 @@ def walk(plan, eyes, legs, now):
                         if math.dist(middle(tuple(cell)), goal) < USE_LOOK
                     }
                 avoid = (eyes.blocked | stairs_cells) - round_use
-                fire = eyes.crossfire if eyes.gun and eyes.ammo != 0 else eyes.fire
+                armed = eyes.gun and eyes.ammo != 0
+                fire = eyes.crossfire if armed and not plan.sneak else eyes.fire
                 legs.path = find_path(
                     you,
                     goal,
@@ -238,15 +255,20 @@ def walk(plan, eyes, legs, now):
                     # tried with a way too - a much shorter one wins (the logs:
                     # the road's lines read as glass, the way to the car went round the floor's corner, 3 times
                     # the bot vanished there for 4 s)
-                    soft = find_path(
-                        you,
-                        goal,
-                        (eyes.hard_blocked | stairs_cells | set(legs.learned))
-                        - round_use,
-                        costly=fire,
-                        extra=FIRE_COST,
-                        area=eyes.area,
-                    )
+                    # Round the tables first (furniture_blocked: surely solid) - the way to the arrow always goes
+                    # through the stairs' own box (the logs, level 7: into the table by the man, 4 bumps, 4 s)
+                    hard = eyes.hard_blocked | stairs_cells | set(legs.learned)
+                    for walls in (hard | eyes.furniture_blocked, hard):
+                        soft = find_path(
+                            you,
+                            goal,
+                            walls - round_use,
+                            costly=fire,
+                            extra=FIRE_COST,
+                            area=eyes.area,
+                        )
+                        if cell_of(soft[-1]) == cell_of(goal):
+                            break
                     if cell_of(soft[-1]) == cell_of(goal) and (
                         not reaches
                         or (
@@ -300,6 +322,8 @@ def walk(plan, eyes, legs, now):
                     point = goal
                 # (the end of a way that doesn't get there: stand - pushing on goes into the glass for ever)
                 keys = keys_toward(you, point) if point is not None else set()
+                if keys and now - legs.still_since > LINE_UP_AFTER:
+                    keys = keys_toward(you, point, 1)
             else:
                 keys = keys_toward(you, goal)
     # by a thing to use (the arrow's): it stands in furniture, pushing at it is no bump - learned, the cells round
@@ -370,7 +394,13 @@ def walk(plan, eyes, legs, now):
             print(f"\nSOLID at {point} - remembered for this floor ({eyes.scene})")
         # not by its end: there a real door doesn't open either (by the hinge) - the logs: 3 real doors on
         # one floor saved as fake, the way to an M16 guy cut off, 20 s walking about on the wrong side
-        if door is not None and not wedged and not by_door_end(you, door):
+        # nor one with a plank that only lets you in (core/walls.py ONE_WAY): real, from this side it never gives way
+        if (
+            door is not None
+            and not wedged
+            and not by_door_end(you, door)
+            and not any(touches(door, plank) for plank in eyes.one_way)
+        ):
             tried = (
                 eyes.scene,
                 door,

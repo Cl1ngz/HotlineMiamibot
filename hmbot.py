@@ -16,7 +16,7 @@ import signal
 import sys
 import time
 
-from bot import game
+from bot import arsenal, game
 from bot.act import act, click, idle_tap, let_go, swing_done
 from bot.boxes import Eyes, Hands, Legs, Plan
 from bot.config import FPS
@@ -54,6 +54,7 @@ def pause(err, eyes, hands, legs, now):
     elif now - eyes.you_seen_at < BLIP:
         # the shot hid you: let go of LMB now (a held M16 keeps firing), keep the crosshair on him
         # (nobody writes it -> the game puts it back where the mouse is) and keep walking - forget nothing
+        eyes.blinked = True
         if hands.rest_hand is not None:
             swing_done(hands, now)
         wait_frame(eyes, now)
@@ -62,7 +63,7 @@ def pause(err, eyes, hands, legs, now):
         # a new floor, the menu, the score screen, a title card: forget the old floor, read the new one at once
         lockon.reset()
         eyes.still = []
-        eyes.empty_guns = []
+        arsenal.forget(eyes)
         eyes.out_of_reach = []
         # a restart makes new cards: the walls and doors are elsewhere now
         eyes.box_cards = []

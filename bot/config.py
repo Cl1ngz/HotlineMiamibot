@@ -22,11 +22,8 @@ GRAB_EMPTY = 24
 FINISH_NEAR = 60
 # you moved less than this: you stand still (a dialogue holds you, or you push at something)
 MOVED_A_BIT = 2
-# a gun with ammo beats every melee weapon (ranks 1-4 in weapon_names.json); an empty one is worth nothing
+# a gun with ammo beats every melee weapon (ranks 1-5 in weapon_names.json): GUN_RANK + the kills it's good for
+# (bot/arsenal.py); an empty one is worth nothing
 GUN_RANK = 100
-# a gun holding RIFLE_AMMO shots or more (the M16's 24) ranks GUN_RANK + 1: better than a shotgun or a Double
-# Barrel - its next shot comes at once (no pump), it reaches further, it lasts (you: shotgun 6/6 or rifle 24/24 -
-# the rifle; the logs, level 5: a Double Barrel's 2 shells gone, 3 coming at the bot - dead)
-RIFLE_AMMO = 12
 # the last kill: the car lights up ~0.2 s later - this long no weapon trip, the car looked for every frame
 CAR_WAIT = 0.4
