@@ -2,19 +2,22 @@
 # core/danger.py - the danger map: the cells a gunman can see (he shoots you there), and where to hide
 # line_rows(lines) -> the wall lines for numpy, seen_cells(xy, rows, blocked) -> {cells he sees},
 # sees(xy, you, rows) -> does he see you, exactly where you stand,
+# view(xy, rows) -> the outline of what one there sees (the radar),
 # cover(you, fire, blocked) -> the closest cell nobody sees, corner(xy, fire, blocked) -> where to wait for him
 import math
 from collections import deque
 
 import numpy as np
 
-from .path import CELL, STEPS, cell_of, middle
+from .path import AREA_MARGIN, CELL, STEPS, cell_of, middle
 
-# a gunman shoots you this far (the logs: deaths 35-200 away; lock-on sees 250 too)
-SEES = 250
+# a gunman shoots you this far - as far as there's no wall between (the log of Dec 23: 13 of 21 deaths in level 7's
+# hall by gunmen 250-450 away, off the screen; with 250 here the bot walked about in their lines, "nobody sees me")
+SEES = 560
 # cover further than this many steps (16 each) isn't worth it - close he shoots in ~0.3 s, and from far away
 # running 10 steps back still beats running 200 at him (the logs: a bat at a shotgun 220 away, dead)
 COVER_STEPS = 10
+RAYS = 240  # looks in view(): one every 1.5 degrees
 CORNER_STEPS = 400  # look this many cells around him for a corner (a room or two)
 
 
@@ -58,25 +61,57 @@ def seen_cells(xy, rows, blocked, far=SEES):
     around him at once. numpy fills a cells x lines table in one go (python loops: ~100x slower, a frame lost).
     """
     gx, gy = xy
-    cx, cy = cell_of(xy)
-    r = int(far // CELL) + 1
-    cells = [
-        (x, y)
-        for x in range(cx - r, cx + r + 1)
-        for y in range(cy - r, cy + r + 1)
-        if (x, y) not in blocked and math.dist(middle((x, y)), xy) < far
-    ]
-    if not cells:
+    # the box round him, on the floor: outside there's nobody to see
+    x0, y0, x1, y1 = floor_box(rows)
+    left, right = max(x0, gx - far), min(x1, gx + far)
+    top, bottom = max(y0, gy - far), min(y1, gy + far)
+    xs = np.arange(math.ceil(left / CELL), math.floor(right / CELL) + 1)
+    ys = np.arange(math.ceil(top / CELL), math.floor(bottom / CELL) + 1)
+    if not len(xs) or not len(ys):
         return set()
+    px, py = (grid.ravel() * float(CELL) for grid in np.meshgrid(xs, ys))
+    close = np.hypot(px - gx, py - gy) < far
+    px, py = px[close], py[close]
     # only the lines close enough to cut a look (a line is 32-34 long, so one end is within far + 34)
     near = rows[np.hypot(rows[:, 0] - gx, rows[:, 1] - gy) < far + 40]
-    if len(near) == 0:
-        return set(cells)
-    points = np.array([middle(cell) for cell in cells], dtype=float)
-    # a column each (N x 1) - against a row of lines (L) = N x L
-    cut = cuts(xy, points[:, :1], points[:, 1:], near)
-    free = ~cut.any(axis=1)  # no line cuts the look at this cell
-    return {c for c, ok in zip(cells, free) if ok}
+    if len(near):
+        # a column each (N x 1) - against a row of lines (L) = N x L
+        free = ~cuts(xy, px[:, None], py[:, None], near).any(axis=1)
+        px, py = px[free], py[free]
+    cells = zip((px / CELL).astype(int).tolist(), (py / CELL).astype(int).tolist())
+    return {cell for cell in cells if cell not in blocked}
+
+
+def view(xy, rows, far=SEES, middle_angle=0.0, width=2 * math.pi, rays=RAYS):
+    """[(x, y)] round what one at xy sees up to `far` away: `rays` looks fanned over `width` (radians) round
+    middle_angle, each as long as the first wall lets it. The whole circle - or a cone of it (tools/radar.py).
+    """
+    angles = middle_angle + np.linspace(-width / 2, width / 2, rays)
+    ux, uy = np.cos(angles)[:, None], np.sin(angles)[:, None]
+    fars = np.full(rays, float(far))
+    if len(rows):
+        x1, y1, x2, y2 = rows.T
+        dx, dy = x2 - x1, y2 - y1
+        gx, gy = x1 - xy[0], y1 - xy[1]
+        side = ux * dy - uy * dx
+        side = np.where(np.abs(side) < 1e-9, 1e-9, side)
+        along = (gx * dy - gy * dx) / side
+        part = (gx * uy - gy * ux) / side
+        hits = np.where((along > 0) & (part >= 0) & (part <= 1), along, far)
+        fars = np.minimum(fars, hits.min(axis=1))
+    return [
+        (xy[0] + math.cos(angle) * r, xy[1] + math.sin(angle) * r)
+        for angle, r in zip(angles.tolist(), fars.tolist())
+    ]
+
+
+def floor_box(rows):
+    """(left, top, right, bottom) of the floor by its wall lines, as much wider as the ways go (core/path.py)."""
+    if not len(rows):
+        return -math.inf, -math.inf, math.inf, math.inf
+    xs, ys = rows[:, (0, 2)], rows[:, (1, 3)]
+    more = AREA_MARGIN * CELL
+    return xs.min() - more, ys.min() - more, xs.max() + more, ys.max() + more
 
 
 def cover(you, fire, blocked):

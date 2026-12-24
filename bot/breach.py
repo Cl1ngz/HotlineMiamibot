@@ -7,19 +7,17 @@
 # What comes after it is bot/clearing.py: the room a slice at a time from outside, the edge you stand by first.
 # (the logs of Dec 23: the door gave way at x 395, the bot walked on into the room to 360 - 4 gunmen had it in line)
 import math
-from collections import deque
 from dataclasses import dataclass, field
 
-from core.danger import cuts, line_rows, seen_cells
-from core.path import CELL, STEPS, cell_of, find_path, middle
-from core.walls import box_far, can_see, crosses_box, pane_lines
+from core.danger import SEES, cuts, line_rows
+from core.path import CELL, cell_of, find_path
+from core.walls import box_far, crosses_box, pane_lines
 
 from .clearing import HAZARD, SLOW, by_far
 from .see import turned
 
 OPEN = 15  # degrees: a plank turned this far from shut - you did it, back
 SAME_DOOR = 4  # planks this close end to end are one doorway
-FAR = 330  # a gunman this far sees you through an open door (the logs: shot from 270)
 # where you push: this far in from the doorway's end, walking at this far short of the plank's line (you're 16 wide:
 # it gives way ~8 before it)
 PUSH_IN = 12
@@ -38,9 +36,6 @@ AGAIN = 1.5  # the door shut again and nobody came: once more after this long
 # not longer than HOLD_MOST
 COME_WITHIN = 2.5
 HOLD_MOST = 6.0
-# the spot to wait at: this far from the doorway, this many steps away at most
-HOLD_FAR = 90
-HOLD_STEPS = 14
 HOLD_NEAR = 200  # further from the door than this it's not "the door we're at"
 LOOK_EVERY = 0.3  # what they'd see through the open door: worked out this often
 
@@ -59,7 +54,7 @@ class Breach:
     again_at: float = -math.inf
     held_since: float = -math.inf  # waiting for them to come out since when, last when
     held_at: float = -math.inf
-    seen: set = field(default_factory=set)  # the cells they'd see with it open
+    waits: list = field(default_factory=list)  # beside it, out of their sight
     seen_at: float = -math.inf
 
 
@@ -124,7 +119,7 @@ def who_sees(eyes, xy, rows):
     fars = [
         math.dist(man, xy)
         for man in eyes.shooters.values()
-        if math.dist(man, xy) < FAR and not cuts(man, *xy, rows).any()
+        if math.dist(man, xy) < SEES and not cuts(man, *xy, rows).any()
     ]
     return fars
 
@@ -253,46 +248,16 @@ def hold(eyes, you, now, coming):
 
 
 def hold_spot(eyes, you, now):
-    """Where to wait for the ones who come through the doorway: HOLD_FAR from it, you see who steps out, nobody inside
-    sees you - None: no doorway, no such spot."""
+    """Where to wait for the ones who come through the doorway: by the wall beside it - he steps out right into your
+    gun, nobody inside sees you there. None: no doorway, no such spot."""
     if not state.planks or state.scene != eyes.scene:
         return None
-    if now - state.seen_at > LOOK_EVERY:
-        rows = open_rows(eyes, state.planks)
-        state.seen = set()
-        for man in eyes.shooters.values():
-            if math.dist(man, you) < FAR + CELL * HOLD_STEPS:
-                state.seen |= seen_cells(man, rows, eyes.blocked, FAR)
+    if now - state.seen_at > LOOK_EVERY or not state.waits:
         state.seen_at = now
-    along = 0 if lying(state.planks[0]) else 1
-    across = 1 - along
-    line = (state.planks[0][across] + state.planks[0][across + 2]) / 2
-    mouth = [0.0, 0.0]
-    mouth[along] = (
-        min(b[along] for b in state.planks) + max(b[along + 2] for b in state.planks)
-    ) / 2
-    mouth[across] = line + math.copysign(CELL, you[across] - line)
-    start = cell_of(you)
-    steps, todo = {start: 0}, deque([start])
-    best, best_cost = None, math.inf
-    while todo:
-        here = todo.popleft()
-        spot = middle(here)
-        cost = abs(math.dist(spot, mouth) - HOLD_FAR) + CELL / 4 * steps[here]
-        if (
-            cost < best_cost
-            and here not in state.seen
-            and (spot[across] - line) * (you[across] - line) > 0
-            and can_see(spot, tuple(mouth), eyes.lines)
-        ):
-            best, best_cost = spot, cost
-        if steps[here] == HOLD_STEPS:
-            continue
-        for dx, dy in STEPS:
-            nxt = (here[0] + dx, here[1] + dy)
-            # not through the doorway, nor in front of it
-            if nxt in steps or nxt in eyes.blocked or nxt in state.seen:
-                continue
-            steps[nxt] = steps[here] + 1
-            todo.append(nxt)
-    return best
+        rows = open_rows(eyes, state.planks)
+        state.waits = [
+            behind
+            for _, behind in spots(eyes, you, state.planks)
+            if not who_sees(eyes, behind, rows)
+        ]
+    return min(state.waits, key=lambda xy: math.dist(xy, you), default=None)

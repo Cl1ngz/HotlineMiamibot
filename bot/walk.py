@@ -7,7 +7,7 @@ from core.path import CELL, HALF, blocked_cells, cell_of, find_path, middle
 from core.scenes import save_doors, save_solid, save_trust
 from core.walls import box_far, by_door_end, can_see, crosses_box, door_at, touches
 
-from . import game
+from . import arsenal, game
 from .act import USE_LOOK, USE_REACH
 from .config import MOVED_A_BIT
 
@@ -29,6 +29,7 @@ DETOUR_CELLS = 2
 # the goal this close and you can see it: straight there, no path (the path ends in the MIDDLE of a 16x16
 # cell - up to 11 from the weapon, too far to pick it up)
 STRAIGHT = 32
+BESIDE = 6  # a weapon you take from beside it: this close to where you stand for it
 # holding the keys along the path but not moving this long: a bump into something the walls don't know
 # (a bin, a car) - that cell is blocked for FORGET_AFTER (a dialogue stops you too, so not for ever)
 BUMP_AFTER = 0.4
@@ -150,12 +151,19 @@ def walk(plan, eyes, legs, now):
         legs.still_from, legs.still_since = you, now
     frozen = FROZEN_FOR < now - legs.still_since <= WEDGED
     wedged = now - legs.still_since > WEDGED
+    close_enough = plan.close_enough
+    if plan.grab is not None and goal == plan.grab:
+        goal = arsenal.stand(eyes, goal)
+        if goal != plan.grab:
+            close_enough = min(close_enough, BESIDE)
     keys = set()
     if now - eyes.arrived_at < ARRIVAL_STILL and eyes.target is None:
         goal = None  # (see ARRIVAL_STILL) - no way searched now, nothing marked "no way" either
+    if plan.steer is not None:
+        goal, keys = None, plan.steer  # (bot/peek.py knows the keys)
     point = None  # the path point we push toward this frame (None = not walking along a path)
     straight = False  # going straight at the goal this frame (no path)
-    if goal is not None and math.dist(goal, you) > plan.close_enough:
+    if goal is not None and math.dist(goal, you) > close_enough:
         ways_out = [
             (x - STAIRS_SIZE, y - STAIRS_SIZE, x + STAIRS_SIZE, y + STAIRS_SIZE)
             for x, y in {eyes.stairs, *eyes.exits} - {None}
@@ -176,11 +184,12 @@ def walk(plan, eyes, legs, now):
             new_goal = (
                 legs.planned_for is None or math.dist(goal, legs.planned_for) > NEW_GOAL
             )
-            if (
-                now >= legs.next_plan
-                or legs.planned_at < eyes.arrived_at
-                or new_goal
+            if plan.way is not None and legs.learned.keys().isdisjoint(
+                cell_of(point) for point in plan.way
             ):
+                legs.path, legs.reaches, legs.planned_for = plan.way, True, goal
+                legs.next_plan = now  # another plan: its own way at once
+            elif now >= legs.next_plan or legs.planned_at < eyes.arrived_at or new_goal:
                 legs.planned_for = goal
                 # forget the old bumps, walk around the rest - and a fake door found to be real (see.py)
                 fakes = blocked_cells(

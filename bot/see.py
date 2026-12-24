@@ -147,7 +147,10 @@ DROP_SURE = 1.0
 # the gunmen, for good (seethrough.json). The logs: twice dead at (306, 200) on the same floor, the Double Barrel
 # guy 116 away straight north behind a "wall". Not when someone without a gun stood within MELEE_NEAR (he hit)
 DEATH_GAP = 0.5
-SEE_LEARN = 2
+SEE_LEARN = 3
+JUST_SEEN = (
+    0.6  # a gunman had you in his line this long ago: his bullet, no wall to blame
+)
 MELEE_NEAR = 48
 # a bomb wired to doors: one opens (walking past it is enough) - the room behind blows up, and you with it. Seen
 # as doors (and a wall piece or two - BLAST_MOST in all) gone from the floor, nothing new on it, while you lie dead
@@ -188,7 +191,6 @@ ARROW_KEEP = 2.0
 RESCAN_FOR = 0.2
 # the danger map: this many gunmen's sight worked out again a frame at most (~2 ms each)
 SIGHT_PER_FRAME = 2
-SHOT_FAR = 330  # ...they shoot from further than SEES (the logs: from 270) - for bot/clearing.py
 SLOW_SEE = 0.012  # see() took longer than this (s): print which part it was
 # nobody left that we know of: look this many cards around the table, not the usual AROUND (64) - after a
 # restart the last enemies and the car can lie further (the bot didn't see who killed it, then not the car)
@@ -308,6 +310,12 @@ def learn_killer(eyes):
     near = [xy for xy in shooters.values() if math.dist(xy, you) < SEES]
     if any(sees(xy, you, eyes.line_rows) for xy in near):
         return  # a gunman who saw you, by the map too: nothing new
+    from . import peek  # (loaded after this file)
+
+    if any(eyes.you_seen_at - when < JUST_SEEN for when in peek.state.last_of.values()):
+        # the log of Dec 23: shot from 300 away a step after hiding - two solid walls by the hall's door learned as
+        # see-through, no place to hide there any more (17 s of HIDING, HOLDING)
+        return
     if len(near) != 1:
         return  # nobody, or who of them?
     rows = line_rows(eyes.sight_lines)
@@ -527,9 +535,10 @@ def update_doors(eyes, now, shelf):
         and box not in eyes.crossed
         and eyes.opened.get(box, 0) <= now
     ]
-    # (to the pixel: a plank that barely moved needs no new lines)
+    # (to a tenth of a pixel: a plank that barely moved needs no new lines - to the whole pixel its end hid you from a
+    # gunman 400 away who saw you past it)
     planks = sorted(
-        ((round(a[0]), round(a[1])), (round(b[0]), round(b[1])))
+        ((round(a[0], 1), round(a[1], 1)), (round(b[0], 1), round(b[1], 1)))
         for a, b in eyes.leaves.values()
     )
     if shut != eyes.shut or planks != eyes.planks:
@@ -582,11 +591,6 @@ def harmless_last(alive, shelf):
         if any(matches(shelf, card, *rule) for rule in game.harmless)
     }
     return [card for card in alive if card not in calm] or alive
-
-
-def near_enough(cell, xy):
-    """Is the cell within SEES of the man at xy?"""
-    return math.dist(middle(cell), xy) < SEES
 
 
 def turned(angle):
@@ -754,9 +758,9 @@ def see(eyes, now):
                     if list(box) not in fake
                 )
             }
-            eyes.furniture_blocked = blocked_cells(
-                furniture_boxes(shelf, eyes.furniture, game.furniture)
-            )
+            furniture = furniture_boxes(shelf, eyes.furniture, game.furniture)
+            eyes.furniture_blocked = blocked_cells(furniture)
+            eyes.body_boxes = boxes + list(furniture)
             eyes.box_blocked = blocked_cells(boxes) | eyes.furniture_blocked
             blocked = eyes.box_blocked | solid
             # only the wall pieces and the fake doors: walk() tries it when there's no other way. The furniture
@@ -1054,15 +1058,12 @@ def see(eyes, now):
         if old is not None and (old[0] == cell_of(xy) or budget == 0):
             sight[card] = old
         elif budget > 0:
-            wide = seen_cells(xy, eyes.line_rows, eyes.blocked, SHOT_FAR)
-            sight[card] = (cell_of(xy), {c for c in wide if near_enough(c, xy)})
-            eyes.far_sight[card] = wide
+            sight[card] = (cell_of(xy), seen_cells(xy, eyes.line_rows, eyes.blocked))
             budget -= 1
             changed = True
         # (else a new one, no budget left: his sight comes in a frame or two - after a restart all of them were
         # new at once, ~2 ms each: 20-30 ms frames, "slow loop")
     eyes.sight = sight
-    eyes.far_sight = {c: eyes.far_sight.get(c, sight[c][1]) for c in sight}
     took["sight"] = time.perf_counter() - sight_from
     if changed:
         # the cells somebody sees, and the cells two or more see (a gun shoots one of them first, not two)

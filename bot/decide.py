@@ -23,7 +23,7 @@ from core.weapons import (
     pictures,
 )
 
-from . import arsenal, breach, clearing, game
+from . import arsenal, breach, clearing, game, peek
 from .act import GRAB_STUCK, READY, READY_UNKNOWN, reach_of
 from .arsenal import shots_left
 from .boxes import Plan
@@ -304,6 +304,14 @@ MISS_CLOSER = 120
 # wait for them, when the best spot to shoot from is likelier to kill you than PATIENT
 COME_WITHIN = 2.5
 PATIENT = 0.06
+# (bot/peek.py risk_to) a walk for a better weapon this likely to kill you at most - for any, nothing good in hand
+SWAP_RISK = 0.02
+GRAB_RISK = 0.08
+# this close to the gun you run for no more shots from the one in hand: the game takes no weapon while a shot plays
+# (the simulator: 0.45 s standing over it in the hall's sight)
+NO_SHOT_BY_GUN = 120
+RUSHED = 90  # one without a gun this close: no stepping out from corners now
+AUTO_GAP = 0.2  # a gun that shoots again this soon is an automatic
 CLEAR_STEP = 7  # this close to a spot to shoot from (bot/clearing.py) = you're there
 # a long gun in hand: the gunmen first - one this many steps further than the nearest enemy still goes first
 HUNT_GUN_FIRST = 8
@@ -730,10 +738,31 @@ def gun_gap(eyes):
     )
 
 
-def door_plan(eyes, you, goal, now, time_left):
+def is_automatic(eyes):
+    """Does the gun in hand shoot again at once (a rifle), or one shell at a time?"""
+    return gun_gap(eyes) < AUTO_GAP
+
+
+def door_plan(eyes, hands, you, goal, now, time_left):
     """The Plan for a shut door with gunmen behind it on the way to goal, or None (bot/breach.py)."""
     if eyes.boss_floor == eyes.scene:
         return None
+    planks = None if breach.state.phase else breach.on_the_way(eyes, you, goal)
+    if planks is not None and breach.choose(
+        eyes, you, planks, breach.spots(eyes, you, planks)
+    ):
+        call = peek.bait(
+            eyes,
+            hands,
+            you,
+            planks,
+            now,
+            time_left,
+            shots_left(eyes),
+            is_automatic(eyes),
+        )
+        if call is not None:
+            return call
     door = breach.plan(eyes, you, goal, now, time_left == 0)
     if door is None:
         return None
@@ -745,6 +774,20 @@ def door_plan(eyes, you, goal, now, time_left):
         stand=not pushing,
         text=f"{what} {math.dist(spot, you):3.0f} away",
     )
+
+
+def gunmen_plan(eyes, hands, you, goal, now, time_left):
+    """The Plan with a loaded gun and gunmen behind the walls: a corner to shoot one of them from (bot/peek.py), else the
+    shut door on the way to the one at goal - None: neither."""
+    if breach.state.phase:
+        # on the way to push it: to the end (a corner found and lost by turns - 80 s to and fro by the door)
+        step = door_plan(eyes, hands, you, goal, now, time_left)
+        if step is not None:
+            return step
+    step = peek.plan(eyes, hands, you, now, time_left == 0)
+    if step is None:
+        step = door_plan(eyes, hands, you, goal, now, time_left)
+    return step
 
 
 def spread(eyes):
@@ -884,6 +927,7 @@ def decide(eyes, hands, now):
         # the doors are shut again, everyone's back
         breach.reset()
         clearing.reset()
+        peek.reset()
     last_restart = eyes.restarted_at
     if eyes.gun and (
         hands.dry_presses >= DRY_EMPTY
@@ -931,9 +975,21 @@ def decide(eyes, hands, now):
             or (no_punch and eyes.hand in EMPTY_HANDS)
         )
     ]
+    # a boss's floor: it plays by other rules
+    boss_here = eyes.boss_floor == eyes.scene
     # nor one with no way to it: thrown behind a counter, into a wall's edge
     there = arsenal.reachable(eyes, [w[:2] for w in weapons], REACH_STEPS)
     weapons = [w for w in weapons if w[:2] in there]
+    guns_about = [w[:2] for w in eyes.weapons if w[2] >= GUN_RANK]
+    guns_about = list(arsenal.reachable(eyes, guns_about, REACH_STEPS))
+    # nor one with too much of the gunmen's sight on the way (bot/peek.py): with a loaded gun a better one can wait
+    if eyes.shooters and not boss_here and not eyes.lying:
+        most = SWAP_RISK if loaded else GRAB_RISK
+        weapons = [
+            w
+            for w in weapons
+            if peek.risk_to(eyes, you, arsenal.stand(eyes, w[:2]), now) <= most
+        ]
     enemy_far = math.dist(target_xy, you) if target_xy is not None else math.inf
     time_left = hands.ready_at - now if hands.ready_at > now else 0
     # who sees you: the gunmen and the sitters, from where you stand (glass hides you - they don't shoot
@@ -971,7 +1027,6 @@ def decide(eyes, hands, now):
         and walk_steps(xy, you, eyes.blocked, COMING_WAY // CELL) is not None
     }
     # a boss's floor: the kinds of weapon the red arrow shows (see marked_frames) - the only ones that hurt him
-    boss_here = eyes.boss_floor == eyes.scene
     frame = gun_frame(eyes.hand, game.names) if eyes.gun else None
     harmless = loaded and (frame, eyes.target_kind) in useless
     # (the kinds that knocked him down before count from the start - see PROVE_WITHIN)
@@ -1092,6 +1147,37 @@ def decide(eyes, hands, now):
                     text=f"RUNNING from the boss {boss_far:3.0f} away - nothing that hurts him",
                 )
 
+    peek.watch(eyes, now)
+    # one without a gun close by, or running at you: him first, no corners
+    rushed = any(
+        card not in eyes.shooters
+        and (math.dist(xy, you) < RUSHED or eyes.coming.get(card, 0.0) > CHARGE_SPEED)
+        for card, xy in eyes.threats.items()
+    )
+    peeking = loaded and not boss_here and not rushed and bool(eyes.shooters)
+    if (
+        not peeking
+        and peek.state.phase
+        and eyes.shooters
+        and not boss_here
+        and not rushed
+    ):
+        # the last shell went on the step out: back behind the wall all the same
+        step = peek.moving(eyes, hands, now, False)
+        if step is not None:
+            return step
+    if peeking:
+        step = peek.moving(eyes, hands, now, is_automatic(eyes))
+        if step is None:
+            step = peek.caught(eyes, hands, you, now, time_left, is_automatic(eyes))
+        if step is not None:
+            return step
+    if peeking and not breach.state.phase and not gunmen:
+        step = peek.guard(eyes, hands, you, now, time_left, is_automatic(eyes))
+        if step is None or step.goal is not None:
+            step = peek.rest(eyes, you, now) or step
+        if step is not None:
+            return step
     if loaded and not boss_here:
         # the door just gave way (bot/breach.py) - act() shoots whoever it sees meanwhile
         back = breach.backing(eyes, you, now)
@@ -1101,7 +1187,7 @@ def decide(eyes, hands, now):
                 close_enough=CLEAR_STEP,
                 text=f"BACK BEHIND THE WALL {math.dist(back, you):3.0f} away",
             )
-        if not gunmen and (target_xy is None or eyes.behind_door):
+        if not peeking and not gunmen and (target_xy is None or eyes.behind_door):
             spot = breach.hold(eyes, you, now, bool(coming))
             if spot is not None:
                 return Plan(
@@ -1265,6 +1351,30 @@ def decide(eyes, hands, now):
             text=f"GRABBING {math.dist(grab, you):3.0f} away",
         )
 
+    if (
+        (not loaded or (peek.state.short and not peek.state.phase))
+        and eyes.shooters
+        and not boss_here
+        and not rushed
+        and (target_xy is None or enemy_far > CLOSE_IN)
+    ):
+        better = guns_about
+        if loaded:
+            worth = arsenal.held_worth(eyes) + arsenal.SWAP_GAIN
+            better = [
+                w[:2] for w in eyes.weapons if w[2] >= worth and w[:2] in guns_about
+            ]
+        gun = peek.raid(eyes, you, better, now, coming, loaded)
+        if gun is not None:
+            return Plan(
+                grab=gun,
+                goal=gun,
+                close_enough=arsenal.grab_stop(eyes, gun),
+                sneak=True,
+                way=peek.way_to(eyes, you, arsenal.stand(eyes, gun), now),
+                cease=math.dist(gun, you) < NO_SHOT_BY_GUN,
+                text=f"RUNNING FOR A GUN {math.dist(gun, you):3.0f} away",
+            )
     if not armed and seen_by:
         if waiting_for in gunmen:
             # the gunman we're going round to sees us: this is as close to his corner as we get - the clock
@@ -1499,21 +1609,21 @@ def decide(eyes, hands, now):
                     stand=there,
                     text=f"TO THE CORNER by a gunman in the way {math.dist(goal, you):3.0f} away",
                 )
-            peek = lure_spot(eyes, blocker, spot)
+            show = lure_spot(eyes, blocker, spot)
             if lure_card == blocker and now - lure_at > LURE_FOR + LURE_BACK:
                 lure_card = None  # that try is over
-            if peek is not None and (
+            if show is not None and (
                 lure_card == blocker or lure_tries.get(blocker, 0) < LURE_TRIES
             ):
                 if lure_card != blocker:
                     lure_card, lure_at = blocker, math.inf
                     lure_tries[blocker] = lure_tries.get(blocker, 0) + 1
-                if lure_at == math.inf and math.dist(peek, you) <= CORNER_NEAR:
+                if lure_at == math.inf and math.dist(show, you) <= CORNER_NEAR:
                     lure_at = now
                 if (
                     lure_at == math.inf
                     and math.dist(spot, you) > CORNER_NEAR
-                    and math.dist(peek, you) > CORNER_NEAR
+                    and math.dist(show, you) > CORNER_NEAR
                 ):
                     # out from the corner, not from wherever you are: the way there went round by a door and
                     # opened it (the logs: an M16 guy saw the bot through it, shot it while it stood out)
@@ -1527,7 +1637,7 @@ def decide(eyes, hands, now):
                     lure_at = min(lure_at, now - LURE_FOR)
                 if now - lure_at < LURE_FOR or lure_at == math.inf:
                     return Plan(
-                        goal=peek,
+                        goal=show,
                         close_enough=CORNER_NEAR,
                         stand=lure_at != math.inf,
                         text=f"SHOWING YOURSELF to a gunman in the way {math.dist(goal, you):3.0f} "
@@ -1578,6 +1688,19 @@ def decide(eyes, hands, now):
                 stand=True,
                 text=f"HOLDING OVER A SPARE WEAPON - {left} shot(s) left, they come",
             )
+    if (
+        peeking
+        and target_xy is not None
+        and not eyes.lying
+        and eyes.target in eyes.shooters
+        and not target_sees
+    ):
+        # you see him, he doesn't see you (a door, a leaf of it): no step at him - a corner, the door
+        step = gunmen_plan(eyes, hands, you, target_xy, now, time_left)
+        if step is None and (coming or now - eyes.shot_at < COME_WITHIN):
+            step = peek.stay(eyes, you)
+        if step is not None:
+            return step
     if target_xy is not None:
         if (
             not armed
@@ -1612,7 +1735,7 @@ def decide(eyes, hands, now):
                     text=f"BACKING from a door, an enemy {enemy_far:3.0f} away coming",
                 )
         if loaded and eyes.behind_door and not eyes.lying and not gunmen:
-            door = door_plan(eyes, you, target_xy, now, time_left)
+            door = door_plan(eyes, hands, you, target_xy, now, time_left)
             if door is not None:
                 return door
         if (
@@ -1750,8 +1873,15 @@ def decide(eyes, hands, now):
             # a gunman who sees you: stand, act() shoots back from here (act.py reach_of: as far as he sees) -
             # every step at him is in his sight (the logs: 249 -> 213 at a Gun 7 guy, into a hall of five)
             close = SHOOT_FROM * reach
+            if eyes.door_shot and eyes.target not in eyes.shooters:
+                # the shot would hit the door (act() holds it): on, round it
+                close = REACH
             if target_sees and eyes.target in eyes.shooters:
                 close = max(close, enemy_far)
+            if gunmen and peeking:
+                step = peek.plan(eyes, hands, you, now, time_left == 0)
+                if step is not None:
+                    return step
             if gunmen and not boss_here:
                 # act() shoots at him all the way there
                 stand = clearing.better_stand(eyes, you, gun_gap(eyes))
@@ -1888,13 +2018,19 @@ def decide(eyes, hands, now):
         card = min(pool, key=hunt_cost)
         goal = pool[card]
         if armed and card in eyes.sight and not boss_here:
-            # a gunman: not at him - to where the shot at one of them costs the least (bot/clearing.py)
+            # a gunman: not at him - to the corner to shoot one of them from (bot/peek.py)
+            if peeking:
+                step = gunmen_plan(eyes, hands, you, goal, now, time_left)
+                if step is not None:
+                    return step
+            # no such corner: to where the shot at one of them costs the least (bot/clearing.py)
             shot = clearing.shot_spot(eyes, you, gun_gap(eyes), now)
             if shot is not None and math.dist(shot[0], you) <= CLEAR_STEP:
                 clearing.seen_nobody(eyes, shot[0], now)
                 shot = clearing.shot_spot(eyes, you, gun_gap(eyes), now)
             if (
-                shot is not None
+                not peeking
+                and shot is not None
                 and shot[2] > PATIENT
                 and now - eyes.shot_at < COME_WITHIN
             ):
@@ -1904,7 +2040,7 @@ def decide(eyes, hands, now):
                 )
             # a shut door on the way there: the cone first (bot/breach.py)
             way_to = shot[0] if shot is not None else goal
-            door = door_plan(eyes, you, way_to, now, time_left)
+            door = door_plan(eyes, hands, you, way_to, now, time_left)
             if door is not None:
                 return door
             if shot is not None:

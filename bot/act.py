@@ -13,6 +13,7 @@ from core.hands import (
     release_left,
     release_right,
 )
+from core.path import cell_of
 from core.weapons import gun_frame, gun_range, held_gun, held_rank, throw_wait
 
 from . import game
@@ -97,6 +98,7 @@ SETTLE_AMMO = 2
 # a gun running at you faster than GRAZE_RUSH. The last GRAZE_END of the way is his body
 GRAZE = 3
 GRAZE_END = 8
+AIM_SIDE = 4  # he's ~16 wide: this far beside his middle still hits him
 GRAZE_STEP = 2
 GRAZE_WAIT = 0.25
 GRAZE_NEAR = 40
@@ -199,9 +201,10 @@ def reach_of(eyes):
         if eyes.ammo == 0:
             return 0
         reach = gun_range(eyes.hand, game.names, GUN_RANGE)
-        if eyes.target in eyes.gunmen:
-            # a gunman who sees you: shoot back as far as he shoots you (the logs: a shotgun walked at a Gun 7 guy
-            # 249 -> 213 away to get him within reach, an M16 into a hall of five - shot both times)
+        if eyes.target in eyes.shooters or eyes.target in eyes.sitters:
+            # one with a gun: shoot as far as he shoots you (the logs: a shotgun walked at a Gun 7 guy 249 -> 213 away
+            # to get him within reach, an M16 into a hall of five - shot both times. A shotgun's shell kills 200-250
+            # away as often as close up: 13 of 18)
             reach = max(reach, SEES)
         if reach < GUN_RANGE and eyes.target not in eyes.shooters:
             # a shotgun at one without a gun: only up close - he can't hurt you from afar, a miss costs a
@@ -237,6 +240,21 @@ def grazes(you, xy, boxes):
                 return True
         along += GRAZE_STEP
     return False
+
+
+def aim_past(you, xy, boxes):
+    """Where to aim at him (xy): his middle - or his side away from a wall's end the shot would graze (he's just stepped
+    out from behind it: from where you stand no step of yours clears it, his body still sticks out).
+    """
+    far = math.dist(you, xy)
+    if far < GRAZE_NEAR or not grazes(you, xy, boxes):
+        return xy
+    side_x, side_y = -(xy[1] - you[1]) / far, (xy[0] - you[0]) / far
+    for off in (AIM_SIDE, -AIM_SIDE, AIM_SIDE + 2, -AIM_SIDE - 2):
+        at = (xy[0] + side_x * off, xy[1] + side_y * off)
+        if not grazes(you, at, boxes):
+            return at
+    return xy
 
 
 def held_for_graze(hands, eyes, xy, now):
@@ -361,7 +379,8 @@ def act(plan, eyes, hands, now):
         shoot_bomb(plan, eyes, hands, now)
     elif eyes.target is not None:
         xy = eyes.spots[eyes.target]
-        look_at(game.mem, game.mem_rw, xy)
+        aim = aim_past(eyes.you, xy, eyes.shot_boxes) if eyes.gun else xy
+        look_at(game.mem, game.mem_rw, aim)
         far = math.dist(xy, eyes.you)
         if eyes.lying:
             # on the floor: stand on him and tap SPACE (down now, up after EXEC_TAP, again after EXEC_EVERY)
@@ -388,17 +407,26 @@ def act(plan, eyes, hands, now):
             # DOOR_EDGE). Closer than DOOR_SWING it's open
             and (
                 not (eyes.door_shot if eyes.gun else eyes.behind_door)
-                or far < DOOR_SWING
+                or (
+                    far < DOOR_SWING
+                    # (a gunman who doesn't see you: the door's leaf is between, open as it is)
+                    and not (eyes.gun and eyes.target in eyes.shooters)
+                )
             )
-            and not held_for_graze(hands, eyes, xy, now)
+            and not plan.cease
+            and (plan.force or not held_for_graze(hands, eyes, aim, now))
             and not settling(hands, eyes, far, now)
         ):
             start_swing(hands, eyes, now)
+    elif plan.aim is not None:
+        # nobody in line yet: the crosshair where he comes in line (bot/peek.py)
+        look_at(game.mem, game.mem_rw, plan.aim)
     # by a weapon we want: where you stand since when - you don't move closer: a counter, a wall's edge
     if plan.grab is None or math.dist(eyes.you, hands.stood_at) > MOVED_A_BIT:
         hands.stood_at, hands.stood_since = eyes.you, now
     # empty hands: press from further - too far the press does nothing (with a weapon in hand it'd THROW it)
-    if now - hands.stood_since > GRAB_STUCK_AFTER:
+    beside = plan.grab is not None and cell_of(plan.grab) in eyes.blocked
+    if now - hands.stood_since > (HOLD if beside else GRAB_STUCK_AFTER):
         reach = GRAB_STUCK
     elif eyes.hand in EMPTY_HANDS:
         reach = GRAB_EMPTY

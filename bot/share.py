@@ -5,13 +5,15 @@ import math
 import os
 import time
 
-from core.danger import sees
+from core.danger import SEES, sees, view
 
 from . import arsenal, game
 
 # what the bot is doing, for tools/radar.py (the same name is in tools/radar.py) - rewritten this often
 NOW_FILE = "/tmp/hmbot_now.json"
 SHARE_EVERY = 0.1
+CONE = math.radians(40)  # the cone on the radar: this wide
+CONE_RAYS = 24
 # the floor as the bot sees it, for tools/blackbox.py - written when it changes (the same name is there)
 MAP_FILE = "/tmp/hmbot_map.json"
 
@@ -23,6 +25,8 @@ def status(text):
 
 def share(plan, eyes, legs):
     """Tell tools/radar.py what the bot is doing: a small file, written whole (the radar never reads half of it)."""
+    from . import peek  # (loaded after this file)
+
     data = {
         "time": time.time(),
         "text": plan.text,
@@ -51,12 +55,34 @@ def share(plan, eyes, legs):
         "guns": arsenal.told(eyes),
         # how far each gunman who has you in his line is (the deaths: how many, for how long)
         "line": in_line(eyes),
+        # what the bot sees from where it stands and the cone it aims into, the corner it steps out from (bot/peek.py)
+        # - for the radar
+        "view": outline(view(eyes.you, eyes.line_rows)),
+        "cone": cone(plan, eyes),
+        "leaves": [outline(leaf) for leaf in eyes.leaves.values()],
+        **peek.told(eyes, eyes.you_seen_at),
     }
     with open(NOW_FILE + ".tmp", "w") as f:
         json.dump(data, f)
     os.replace(
         NOW_FILE + ".tmp", NOW_FILE
     )  # the swap is instant: the radar sees the old file or the new one
+
+
+def outline(points):
+    """The points, whole numbers - a small file."""
+    return [[round(x), round(y)] for x, y in points]
+
+
+def cone(plan, eyes):
+    """The slice of its sight the bot looks into: round the one it shoots at, or where one comes in line next. None: it
+    looks at nobody."""
+    at = eyes.spots.get(eyes.target) or plan.aim
+    if at is None:
+        return None
+    angle = math.atan2(at[1] - eyes.you[1], at[0] - eyes.you[0])
+    rays = view(eyes.you, eyes.line_rows, SEES, angle, CONE, CONE_RAYS)
+    return outline([eyes.you, *rays])
 
 
 def in_line(eyes):

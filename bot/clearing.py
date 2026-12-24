@@ -11,9 +11,9 @@ import math
 from core.danger import sees
 from core.path import CELL, FLOOD_BOX, STEPS, cell_of, middle
 
-# how likely one gunman who has you in his line kills you in a second, by how far he is (the logs: 480 s in their
-# lines, 135 deaths) - further than 150 it's 10 times less
-HAZARD = ((75, 0.43), (150, 0.17), (225, 0.04), (math.inf, 0.03))
+# how likely one gunman who has you in his line kills you in a second, by how far he is. Far off it's hardly less (the log
+# of Dec 23: half a second in a line 250-450 long - dead every other time)
+HAZARD = ((75, 0.6), (math.inf, 0.5))
 SITTER = 0.3  # one who sits has his gun down: this part of it
 CELL_TIME = 0.085  # you cross a cell in this many seconds
 SLOW = 0.02  # a second that brings nothing costs this much (they walk about, one comes from behind)
@@ -50,7 +50,7 @@ def lookers(eyes):
     men = {**eyes.shooters, **eyes.sitters}
     return [
         (card, cell_of(men[card]), cells)
-        for card, cells in eyes.far_sight.items()
+        for card, (_, cells) in eyes.sight.items()
         if card in men
     ]
 

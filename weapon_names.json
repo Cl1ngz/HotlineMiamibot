@@ -5,7 +5,7 @@
     "hand": "0x39",
     "fire": "0x28",
     "ammo": 24,
-    "enemy": ["0x2b", "0x463"]
+    "enemy": ["0x2b", "0x26c", "0x463"]
   },
   "1": {
     "name": "Shotgun",
@@ -72,7 +72,9 @@
     "kind": "gun",
     "hand": "0xb1",
     "fire": "0xb2",
-    "enemy": ["0x328", "0x329", "0x32a"]
+    "enemy": ["0x328", "0x329", "0x32a"],
+    "calm": ["0x328", "0x329"],
+    "stays": ["0x328", "0x329", "0x32a"]
   },
   "10": {
     "name": "Magnum",

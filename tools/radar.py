@@ -7,7 +7,7 @@
 #   red circle       = you
 #   green circle     = your crosshair (not every scene has one)
 #   orange square    = an enemy you can see, an outline = behind a wall, an orange X = knocked out
-#   grey lines       = walls, the way the bot understands them
+#   grey lines       = walls, the way the bot understands them, brown = doors, the way they stand now
 #   + plus signs     = weapons on the floor (blue melee, pink gun, white throw, grey not named yet)
 #   yellow diamond   = the level's goal (the briefcase...)
 #   G green          = stairs with GO! on          B grey = the stairs you came by (they lead back)
@@ -16,6 +16,10 @@
 #   cyan cross, dots = the bot's goal and the way it walks there   (thin cyan line = its target)
 #   grey / yellow dots = things still where the floor started / things that moved
 #   dark red cells     = the danger map: what the gunmen (and the sitters) see
+#   light blue shape   = what the bot sees from where it stands (as far as they shoot: core/danger.py SEES)
+#   yellow cone        = the slice of it the bot aims into
+#   yellow ring, line  = the corner it waits behind, how far it steps out, at whom (dashed)
+#   red line           = a gunman who has the bot in his line - the thicker the sooner he shoots
 #
 #   python -m tools.radar             on Hyprland's top layer, in the bottom-right corner
 #   python -m tools.radar --window    in a normal window
@@ -248,10 +252,31 @@ def on_draw(widget, cr):
             cr.rectangle(sx, sy, CELL * zoom, CELL * zoom)
         cr.fill()
 
+    # what the bot sees, and the cone it aims into
+    for shape, colour in (
+        ("view", (0.35, 0.65, 1, 0.16)),
+        ("cone", (1, 0.9, 0.2, 0.3)),
+    ):
+        points = (bot or {}).get(shape) or []
+        if len(points) > 2:
+            cr.set_source_rgba(*colour)
+            cr.move_to(*to_radar(points[0]))
+            for xy in points[1:]:
+                cr.line_to(*to_radar(xy))
+            cr.close_path()
+            cr.fill()
+
     # walls: grey lines
     cr.set_source_rgb(0.45, 0.45, 0.5)
     cr.set_line_width(2)
     for a, b in seen["lines"]:
+        cr.move_to(*to_radar(a))
+        cr.line_to(*to_radar(b))
+    cr.stroke()
+
+    # the doors, turned the way they stand now
+    cr.set_source_rgb(0.75, 0.55, 0.3)
+    for a, b in (bot or {}).get("leaves") or []:
         cr.move_to(*to_radar(a))
         cr.line_to(*to_radar(b))
     cr.stroke()
@@ -358,6 +383,32 @@ def on_draw(widget, cr):
             cr.set_line_width(1)
             cr.move_to(*to_radar(you))
             cr.line_to(*to_radar(bot["target"]))
+            cr.stroke()
+
+        # the corner it steps out from, and at whom
+        corner = bot.get("corner")
+        if corner:
+            cr.set_source_rgb(1, 0.9, 0.2)
+            cr.set_line_width(1.5)
+            cr.arc(*to_radar(corner["spot"]), 4, 0, 2 * math.pi)
+            cr.stroke()
+            cr.set_line_width(3)
+            cr.move_to(*to_radar(corner["spot"]))
+            cr.line_to(*to_radar(corner["out"]))
+            cr.stroke()
+            cr.set_line_width(1)
+            cr.set_dash([4, 4])
+            cr.move_to(*to_radar(corner["out"]))
+            cr.line_to(*to_radar(corner["him"]))
+            cr.stroke()
+            cr.set_dash([])
+        # the gunmen who have it in their line: thicker and redder till he shoots
+        for x, y, seen_for, patience in bot.get("seen_for") or []:
+            soon = min(1.0, seen_for / max(patience, 0.05))
+            cr.set_source_rgba(1, 0.1, 0.1, 0.4 + 0.6 * soon)
+            cr.set_line_width(1 + 3 * soon)
+            cr.move_to(*to_radar((x, y)))
+            cr.line_to(*to_radar(you))
             cr.stroke()
 
     # you: red circle

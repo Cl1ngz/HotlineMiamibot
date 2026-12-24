@@ -23,6 +23,8 @@ class Eyes:
     lines: list = field(default_factory=list)
     # the wall boxes a shot hits (act.py GRAZE)
     shot_boxes: list = field(default_factory=list)
+    # the boxes you can't walk into: walls, glass, furniture, the doors that never open (bot/peek.py)
+    body_boxes: list = field(default_factory=list)
     blocked: set = field(default_factory=set)
     # the cells walk() bumped into lately (decide() hides elsewhere)
     learned: set = field(default_factory=set)
@@ -196,7 +198,6 @@ class Eyes:
     # {card: his +0xA0 picture} of the shooters - which gun he holds (decide.py enemy_reach)
     pictures: dict = field(default_factory=dict)
     sight: dict = field(default_factory=dict)
-    far_sight: dict = field(default_factory=dict)  # {card: the cells within SHOT_FAR}
     fire: set = field(default_factory=set)
     crossfire: set = field(default_factory=set)  # the cells two or more of them see
     sight_lines: list = field(default_factory=list)
@@ -336,6 +337,14 @@ class Plan:
     finish: bool = False
     # the way keeps out of every gunman's sight, a loaded gun in hand too (bot/clearing.py)
     sneak: bool = False
+    # [points] of the way to the goal, found already (bot/peek.py) - None: walk() finds one
+    way: list | None = None
+    # exactly these keys instead of a way to the goal, and where to aim with no target (bot/peek.py)
+    steer: set | None = None
+    aim: tuple | None = None
+    cease: bool = False  # no shot now
+    # shoot along a wall too: he has you in his line, there's nowhere to go (act.py GRAZE)
+    force: bool = False
     # what the arrow points at is TAKEN with the right button (the girl after the boss, decide.py)
     take: bool = False
     # aim here and shoot, not at the target (a bomb door from afar - decide.py bomb_plan)

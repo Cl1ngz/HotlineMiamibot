@@ -7,12 +7,12 @@
 #   reset()                                        forget the target (new floor, you died...)
 import math
 
-from .enemies import is_enemy
 from .memory import X_OFF, Y_OFF, read_double
 from .walls import can_see
 
-# only lock on to enemies this close to you (game units; the screen is ~430 wide)
-MAX_RANGE = 250
+# only lock on to enemies this close to you (game units; the screen is ~430 wide - they shoot you from further, see
+# core/danger.py SEES)
+MAX_RANGE = 560
 # jump to another enemy when he's closer to you than 75% of the current one's distance
 SWITCH = 0.75
 # an enemy can't move this far in one frame - if it "does", its memory is junk now

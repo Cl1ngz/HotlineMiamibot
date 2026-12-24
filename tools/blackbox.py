@@ -557,6 +557,8 @@ next_wide = 0
 last_path = [None, -math.inf]  # (its end, its first points), when told - see PATH_AHEAD
 last_learned = []  # the bumped cells last told
 last_guns = None  # the bot's map of the weapons last told (without what they're worth)
+last_corner = None  # the corner the bot steps out from, last told
+CORNER_MOVED = 6  # another one: its spot moved this far
 last_note = ""  # how the bot's search for the ammo went last (core/ammo_watch.py)
 last_marks = []  # the bot's marked kinds of weapon last told (a boss's floor)
 last_crossed = []  # the doors the bot thinks stand open last told
@@ -915,6 +917,19 @@ try:
         if guns != last_guns and bot:
             events.append(f"bot weapons: {bot_guns(bot)}")
             last_guns = guns
+        # the corner it steps out from (bot/peek.py): where it waits, how far it steps out, at whom
+        corner = bot.get("corner")
+        if corner:
+            told = [
+                tuple(round(v) for v in corner[key]) for key in ("spot", "out", "him")
+            ]
+            if last_corner is None or math.dist(told[0], last_corner[0]) > CORNER_MOVED:
+                events.append(
+                    "bot corner: "
+                    + " -> ".join(f"{x},{y}" for x, y in told[:2])
+                    + f", a gunman at {told[2][0]},{told[2][1]}"
+                )
+                last_corner = told
         if bot.get("ammo_note") and bot["ammo_note"] != last_note:
             last_note = bot["ammo_note"]
             events.append(f"bot ammo search: {last_note}")

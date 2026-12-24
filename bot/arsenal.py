@@ -5,6 +5,7 @@
 #   update(eyes, floor, now)    every scan: where it landed, and eyes.weapons with what each one is worth
 #   shots_left(eyes)            in the gun in your hand
 #   reachable(eyes, spots, most) the ones you can walk to (not on a counter, not behind a wall's edge)
+#   stand(eyes, xy)             where to stand to take that one
 # The rule for a swap is in decide.py: only for one worth SWAP_GAIN kills more - so never one empty gun for another,
 # and never back and forth: the one put down is worth less than the one taken.
 import math
@@ -52,6 +53,7 @@ SAME_SPOT = 10  # a gun this close to where one of the map lies is that one
 # weapon in hand (you: "it swaps all the time")
 PILE = 34
 SWAPS_MOST = 2
+SAME_SPOT = 1.0  # a weapon that lies still keeps its spot to the pixel
 # you can take a weapon from a cell this many steps from its own at most, with nothing between
 TAKE_CELLS = 2
 
@@ -172,8 +174,8 @@ def swapped_same(eyes, guns, now):
     if now - when > SWAP_SHOWS or frame != gun_frame(eyes.hand, game.names):
         eyes.pressed_for = None
         return
-    if any(g[2] == frame and math.dist(g[:2], (x, y)) < GRAB_SAME for g in guns):
-        return  # still there: not yet, or the press took nothing
+    if any(g[2] == frame and math.dist(g[:2], (x, y)) < SAME_SPOT for g in guns):
+        return  # still there: not yet, or the press took nothing (yours falls right by it, not on its very spot)
     eyes.pressed_for = None
     ours = lying(eyes, x, y, frame)
     gun_left(eyes, frame, shots_left(eyes), now)
@@ -244,30 +246,51 @@ def update(eyes, floor, now, seen_now):
 flood = {"for": None, "steps": {}}
 
 
-def reachable(eyes, spots, most):
-    """{(x, y): steps} of the spots with a weapon you can walk up to: a free cell TAKE_CELLS from it at most, with
-    nothing between (the logs: guns thrown behind a counter, in a wall's edge - the bot pushed at them one by one)."""
+def steps_round(eyes, most):
+    """{cell: steps} from where you stand, worked out again when you step into another cell or the walls change."""
     key = (cell_of(eyes.you), len(eyes.blocked), eyes.scene, most)
     if flood["for"] != key:
         flood["for"] = key
         flood["steps"] = steps_map(eyes.you, eyes.blocked, most, eyes.area)
-    steps, found = flood["steps"], {}
+    return flood["steps"]
+
+
+def beside(eyes, xy, steps):
+    """The cell of steps closest to the weapon at xy (it lies in a wall's edge, under a table) - None: none you can take
+    it from."""
+    near = [
+        (math.dist(middle(c), xy), c)
+        for c in around(cell_of(xy))
+        if c in steps
+        and math.dist(middle(c), xy) < GRAB_STUCK
+        and can_see(middle(c), xy, eyes.lines)
+    ]
+    return min(near)[1] if near else None
+
+
+def reachable(eyes, spots, most):
+    """{(x, y): steps} of the spots with a weapon you can walk up to: a free cell TAKE_CELLS from it at most, with
+    nothing between (the logs: guns thrown behind a counter, in a wall's edge - the bot pushed at them one by one).
+    """
+    steps, found = steps_round(eyes, most), {}
     for xy in spots:
-        cell = cell_of(xy)
-        best = steps.get(cell)
-        if best is None:
-            near = [
-                (steps[c], c)
-                for c in around(cell)
-                if c in steps
-                and math.dist(middle(c), xy) < GRAB_STUCK
-                and can_see(middle(c), xy, eyes.lines)
-            ]
-            if not near:
-                continue
-            best = min(near)[0] + 1
-        found[xy] = best
+        if cell_of(xy) in steps:
+            found[xy] = steps[cell_of(xy)]
+            continue
+        cell = beside(eyes, xy, steps)
+        if cell is not None:
+            found[xy] = steps[cell] + 1
     return found
+
+
+def stand(eyes, xy):
+    """Where to stand to take the weapon at xy: on it - or beside it when it lies where you can't (the log of Dec 23: an
+    M16 by a wash basin, the way to its cell went round the whole house from the other side of the wall).
+    """
+    if cell_of(xy) not in eyes.blocked:
+        return xy
+    cell = beside(eyes, xy, steps_round(eyes, WALK_MOST))
+    return xy if cell is None else middle(cell)
 
 
 def guns(eyes):
