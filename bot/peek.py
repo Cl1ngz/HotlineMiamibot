@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from core.danger import SEES, cuts, line_rows, seen_cells, sees
+from core.danger import SEES, cuts, in_view, line_rows, seen_cells, sees
 from core.hands import KEY_A, KEY_D, KEY_S, KEY_W
 from core.legs import next_point
 from core.path import (
@@ -53,6 +53,7 @@ WAYS = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
 # (the logs of Dec 23). Out of his line for FORGETS he starts from nothing again. His bullet flies BULLET px/s
 PATIENCE = 0.24
 CALM_PATIENCE = 0.5
+NEW_PATIENCE = 0.4  # ...one who hasn't noticed you: 0.25 s at least till he does, then he turns and shoots
 FORGETS = 0.3
 BULLET = 1200
 HAZARD = 0.8  # in his line longer than he's patient: this likely to die every second
@@ -65,6 +66,8 @@ SURE = ((60, 0.9), (150, 0.75), (300, 0.65), (math.inf, 0.55))
 SURE_AUTO = ((60, 0.93), (110, 0.83), (180, 0.7), (math.inf, 0.6))
 NEEDS = (1.6, 3.5)  # shots a kill takes: a shotgun, an automatic
 ROUNDS = 3  # shots of an automatic in one step out at most
+MORE_ROUNDS = 7  # ...at one who looks elsewhere, nobody else seeing you
+HEARS = 330  # px: who hears a shot
 AUTO_WAIT = 0.12  # an automatic's next round comes this soon: it's ready
 # too few shots for all of them: a shell for one who sits, a gun that falls where others see it cost this much more
 SITTER_SHELL = 0.08
@@ -82,6 +85,7 @@ AT = 3  # this close to the corner's spot = at it
 RUN_UP = 10  # ...or this close and on the line of the step: no stop needed
 AT_MOST = 1.0  # at the corner with the gun ready this long and no step: it's no good
 OUT_MOST = 0.7
+SPEED_OVER = 0.03  # s: your speed over this long
 BACK_MOST = 0.8
 REST = 0.2  # behind the wall this long before the next step
 SHUN_FOR = (
@@ -236,6 +240,7 @@ class State:
     ends: dict = field(default_factory=dict)
     came: dict = field(default_factory=dict)
     flood_for: tuple = ()
+    flood_fire: set | None = None  # (the very set: a new one each time they see others)
     cost: float = math.inf  # of the last search's corner, the way there too
     bodies_of: list | None = None  # (touches_wall)
     bodies: tuple = ()
@@ -280,7 +285,11 @@ def comers(eyes):
 def patience(eyes, card, you):
     """How long he may have you in his line before it gets dangerous."""
     far = math.dist(eyes.shooters.get(card, you), you)
-    return (CALM_PATIENCE if calm(eyes, card) else PATIENCE) + far / BULLET / 2
+    if calm(eyes, card):
+        wait = CALM_PATIENCE
+    else:
+        wait = NEW_PATIENCE if card in eyes.views else PATIENCE
+    return wait + far / BULLET / 2
 
 
 def watch(eyes, now):
@@ -290,7 +299,7 @@ def watch(eyes, now):
         state.scene = eyes.scene
     you = eyes.you
     for card, xy in eyes.shooters.items():
-        if sees(xy, you, eyes.line_rows):
+        if sees(xy, you, eyes.line_rows) and in_view(eyes.views.get(card), xy, you):
             if now - state.last_of.get(card, -math.inf) > FORGETS:
                 state.since_of[card] = now
             state.last_of[card] = now
@@ -301,7 +310,9 @@ def watch(eyes, now):
     for card in list(state.last_of):
         if card not in eyes.shooters:
             del state.last_of[card], state.since_of[card]
-    if state.was and now > state.was[0]:
+    if state.was and now - state.was[0] < SPEED_OVER:
+        return  # (the same frame of the game read twice: no step)
+    if state.was:
         took = now - state.was[0]
         if took < 0.2:
             state.speed = (
@@ -568,6 +579,9 @@ def look(eyes, cell, way, men, rows=None, only=None):
                 break
             if other in eyes.sitters:
                 continue
+            if not in_view(eyes.views.get(other), men[other][0], (x0, y0)):
+                risk += 0.001  # he looks elsewhere
+                continue
             # in his line: there and back past his edge, the turn
             seen = 2 * ((i - first[other]) * SAMPLE + 6) / SPEED + TURN_BACK
             risk += 0.004 + HAZARD * max(
@@ -618,7 +632,8 @@ def watched(eyes, more=()):
     lines = {}
     for card, (_, cells) in eyes.sight.items():
         if card in eyes.shooters:
-            looks = (CALM if calm(eyes, card) else 1.0, *eyes.shooters[card])
+            new = calm(eyes, card) or card in eyes.views
+            looks = (CALM if new else 1.0, *eyes.shooters[card])
             for cell in cells:
                 lines.setdefault(cell, []).append(looks)
     for xy, cells in more:
@@ -684,9 +699,9 @@ def flood(eyes, you, lines, doors=()):
 def round_you(eyes, you, now):
     """{cell: how likely you die on the way there} from where you are as things stand - again when you're in another cell
     or they see others."""
-    key = (cell_of(you), id(eyes.fire), len(eyes.blocked), len(eyes.learned))
-    if state.flood_for != key:
-        state.flood_for = key
+    key = (cell_of(you), len(eyes.blocked), len(eyes.learned))
+    if state.flood_for != key or state.flood_fire is not eyes.fire:
+        state.flood_for, state.flood_fire = key, eyes.fire
         best, state.came = flood(eyes, you, watched(eyes), door_cells(eyes, you))
         state.flood = {cell: cost for cell, (cost, _) in best.items()}
         state.ends = {cell: end for cell, (_, end) in best.items()}
@@ -923,7 +938,8 @@ def moving(eyes, hands, now, automatic):
             state.fired_at = hands.hit_at
             state.rounds += 1
         dead = corner.card not in eyes.hidden
-        enough = state.rounds >= (ROUNDS if automatic else 1) or (
+        most = ROUNDS if seen else MORE_ROUNDS
+        enough = state.rounds >= (most if automatic else 1) or (
             not automatic
             and hands.release_at is not None
             and hands.rest_hand is not None
@@ -1090,6 +1106,8 @@ def on_way(eyes, you, now):
         card: xy
         for card, xy in comers(eyes).items()
         if since < REACTS
+        and card not in eyes.deaf
+        and math.dist(xy, eyes.shot_from) < HEARS
         or (since < COME_WITHIN and eyes.running.get(card, 0.0) > RUNS)
         or eyes.coming.get(card, 0.0) > COMES
     }
@@ -1445,7 +1463,8 @@ def plan(eyes, hands, you, now, ready, only=None):
         )
     if state.job is not None:
         most = LOOKS_NOW if state.corner is not None and not lost else LOOKS
-        if go_on(eyes, state.job, men, eyes.fire, most, only=only):
+        # (the corners go by what they could see: looking elsewhere now, he may turn round)
+        if go_on(eyes, state.job, men, eyes.in_line, most, only=only):
             state.corner, state.cost = state.job["best"], state.job["cost"]
             state.job, state.next_search = None, now + SEARCH_EVERY
     corner, state.going = state.corner, False

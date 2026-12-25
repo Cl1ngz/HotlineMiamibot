@@ -2,8 +2,8 @@
 # bot/walk.py - the legs: walk to plan.goal along a path, learn what we bump into, find the fake doors
 import math
 
-from core.legs import hold, keys_toward, next_point
-from core.path import CELL, HALF, blocked_cells, cell_of, find_path, middle
+from core.legs import follow_way, hold, keys_toward, next_point, off_the_end, steer
+from core.path import CELL, HALF, blocked_cells, cell_of, fast_way, middle
 from core.scenes import save_doors, save_solid, save_trust
 from core.walls import box_far, by_door_end, can_see, crosses_box, door_at, touches
 
@@ -21,6 +21,8 @@ NEW_GOAL = 24
 # pushing along the way and not moving this long: your side catches a wall's end - line up with the way to the pixel
 # (DEAD_ZONE in core/legs.py lets you walk a few off it)
 LINE_UP_AFTER = 0.05
+# ...still not moving: a wall's end catches your side - a step off it (core/legs.py off_the_end)
+ASIDE_AFTER = 0.12
 # nobody left: the way past the wall pieces wins when the usual one is longer by more than this (in cells).
 # Not much: the usual one went round the floor's edge, 4 cells longer, into a wall the map doesn't know
 # (the logs: to the metro's car, stuck at (40, 176) 0.6 s - Jacket threw up 100 short of the car)
@@ -75,6 +77,7 @@ WEDGED = 4.0
 # just arrived and nobody to fight: stand this long - the new floor's walls aren't read yet, a way found with the
 # last floor's walls goes anywhere (the logs: out of the metro onto the street, the way to the dumpster worked out
 # with the metro's walls - the bot walked off the street into the empty dark, bumped there for a minute)
+# (not after a death: the same floor, its walls are read - 1.1 s on the spot after each of 46 restarts, the logs)
 ARRIVAL_STILL = 1.0
 # a door pushed this many times on a floor that never opened = a fake one, a wall for good (doors.json)
 # (not after one push: a dialogue stops you at a real door too); two bumps closer than DOOR_AGAIN = one try
@@ -88,6 +91,11 @@ NO_WAY_FOR = 5
 # this long closer than STRAIGHT to a weapon and it's still not yours: it lies where you can't get (a counter,
 # a wall's edge - the logs: 20 s pushing D at an M16 15 away, 8 bumps round a gun by a wall) - leave it
 GRAB_TRY = 2.0
+# your speed over this long (the game's frames and ours don't come together: one step back is 0 or twice as much)
+SPEED_OVER = 0.05
+# you stand this close to the middle of a cell learned solid: it isn't - out of solid.json (the logs: 11 of 95 cells there
+# walked through later, one in the only door to an exit)
+WALKED_OVER = 2.5
 # this many bumps on the way to one weapon: it lies where you can't get either (the logs: 12 s pushing D at
 # x=104, sliding up and down a wall 48 from a weapon - never closer than STRAIGHT, so GRAB_TRY never counted)
 GRAB_BUMPS = 3
@@ -126,9 +134,47 @@ def grab_bumped(plan, eyes, legs):
         )
 
 
+def speed_now(eyes, legs, now):
+    """(px/s right, down) you walk now."""
+    legs.steps.append((now, eyes.you))
+    while len(legs.steps) > 2 and now - legs.steps[1][0] >= SPEED_OVER:
+        legs.steps.pop(0)
+    then, (x, y) = legs.steps[0]
+    if now - then > 4 * SPEED_OVER:
+        legs.steps = legs.steps[-1:]
+    if not 0.01 < now - then <= 4 * SPEED_OVER:
+        return 0.0, 0.0
+    return (eyes.you[0] - x) / (now - then), (eyes.you[1] - y) / (now - then)
+
+
+def cells_beside(path):
+    """Is this a way of cells, one next to the other (standing still in it: the way up to there)? -> it, or None."""
+    way = path[:1]
+    for point in path[1:]:
+        if math.dist(point, way[-1]) < 1:
+            return way
+        if max(abs(point[0] - way[-1][0]), abs(point[1] - way[-1][1])) > CELL:
+            return None
+        way.append(point)
+    return way
+
+
+def not_solid(eyes):
+    """You stand on a cell learned solid (see WALKED_OVER)."""
+    cell = cell_of(eyes.you)
+    known = game.solid.get(eyes.scene, [])
+    if list(cell) in known and math.dist(middle(cell), eyes.you) < WALKED_OVER:
+        game.solid[eyes.scene] = [one for one in known if tuple(one) != cell]
+        save_solid(game.solid)
+        eyes.next_walls = 0
+        print(f"\nNOT SOLID: {cell}, you stand on it - forgotten ({eyes.scene})")
+
+
 def walk(plan, eyes, legs, now):
     """The legs: walk to plan.goal - straight when it's close and you can see it, else along the path."""
     you, goal = eyes.you, plan.goal
+    speed = speed_now(eyes, legs, now)
+    not_solid(eyes)
     if legs.scene != eyes.scene:
         # another floor: the last one's bumps aren't here (the door tries stay - they're kept per floor)
         legs.learned.clear()
@@ -157,7 +203,11 @@ def walk(plan, eyes, legs, now):
         if goal != plan.grab:
             close_enough = min(close_enough, BESIDE)
     keys = set()
-    if now - eyes.arrived_at < ARRIVAL_STILL and eyes.target is None:
+    if (
+        now - eyes.arrived_at < ARRIVAL_STILL
+        and eyes.target is None
+        and eyes.restarted_at < eyes.arrived_at
+    ):
         goal = None  # (see ARRIVAL_STILL) - no way searched now, nothing marked "no way" either
     if plan.steer is not None:
         goal, keys = None, plan.steer  # (bot/peek.py knows the keys)
@@ -178,7 +228,7 @@ def walk(plan, eyes, legs, now):
             # not through a bomb door (see.py BLAST_MOST) - the way goes round it. Nor over a way out
             and not any(crosses_box(you, goal, box) for box in eyes.bombs + ways_out)
         ):
-            keys = keys_toward(you, goal)  # the last bit: straight there, no path
+            keys = steer(you, goal, speed)  # the last bit: straight there, no path
             straight = True
         else:
             new_goal = (
@@ -220,7 +270,7 @@ def walk(plan, eyes, legs, now):
                 avoid = (eyes.blocked | stairs_cells) - round_use
                 armed = eyes.gun and eyes.ammo != 0
                 fire = eyes.crossfire if armed and not plan.sneak else eyes.fire
-                legs.path = find_path(
+                legs.path = fast_way(
                     you,
                     goal,
                     avoid | set(legs.learned),
@@ -239,7 +289,7 @@ def walk(plan, eyes, legs, now):
                     # forget them. BEFORE the way through the furniture and the glass below - it keeps the bumps
                     # (the logs: the exit door pushed before the girl was taken, learned; with her the way to the
                     # car went out through the windows, 20 s bumping along them, never back to that door)
-                    free = find_path(
+                    free = fast_way(
                         you,
                         goal,
                         avoid | (set(legs.learned) - bumps),
@@ -268,7 +318,7 @@ def walk(plan, eyes, legs, now):
                     # through the stairs' own box (the logs, level 7: into the table by the man, 4 bumps, 4 s)
                     hard = eyes.hard_blocked | stairs_cells | set(legs.learned)
                     for walls in (hard | eyes.furniture_blocked, hard):
-                        soft = find_path(
+                        soft = fast_way(
                             you,
                             goal,
                             walls - round_use,
@@ -295,7 +345,7 @@ def walk(plan, eyes, legs, now):
                         and tuple(cell) not in eyes.box_blocked
                     }
                     if near:
-                        free = find_path(
+                        free = fast_way(
                             you,
                             goal,
                             (avoid | set(legs.learned)) - near,
@@ -331,10 +381,26 @@ def walk(plan, eyes, legs, now):
                     point = goal
                 # (the end of a way that doesn't get there: stand - pushing on goes into the glass for ever)
                 keys = keys_toward(you, point) if point is not None else set()
-                if keys and now - legs.still_since > LINE_UP_AFTER:
+                way = cells_beside(legs.path) if keys else None
+                if way:
+                    # along it, slanting too, round its corners without sliding past them (core/legs.py)
+                    walls = eyes.blocked | set(legs.learned)
+                    end = goal if legs.reaches and way[-1] == legs.path[-1] else None
+                    keys = follow_way(way, you, speed, walls, end)
+                    if now - legs.still_since > LINE_UP_AFTER:
+                        keys = follow_way(way, you, speed, walls, end, 1)
+                elif keys and now - legs.still_since > LINE_UP_AFTER:
                     keys = keys_toward(you, point, 1)
             else:
                 keys = keys_toward(you, goal)
+    if (
+        plan.steer is None
+        and keys
+        and now - legs.still_since > ASIDE_AFTER
+        and settled
+        and not frozen
+    ):
+        keys = off_the_end(you, keys, eyes.body_boxes)
     # by a thing to use (the arrow's): it stands in furniture, pushing at it is no bump - learned, the cells round
     # it went into solid.json and the arrow had no way any more (the logs: 11 solid cells round the arrow at
     # (261, 150), the bot went up the stairs without it, the floor above sent it back)

@@ -27,3 +27,13 @@ MOVED_A_BIT = 2
 GUN_RANK = 100
 # the last kill: the car lights up ~0.2 s later - this long no weapon trip, the car looked for every frame
 CAR_WAIT = 0.4
+# not moving by a weapon: the game takes it from this far at most (bot/act.py)
+GRAB_STUCK = 34
+GRAB_SAME = 4  # a weapon this close to plan.grab is the one pressed for
+# the mask to put on at a chapter's start: the first of these that's there (masks.json: what each one does and where in the
+# list it is). ["Richard"]: as before. []: the bot leaves that screen to you
+MASK = ["Earl", "Rufus", "Richard"]
+# you died: the bot presses R (bot/restart.py). False: you do
+AUTO_RESTART = True
+# the next seconds played through before each step (bot/ahead.py). False: only the older rules (bot/stealth.py, bot/peek.py)
+LOOK_AHEAD = True

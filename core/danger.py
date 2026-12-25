@@ -56,6 +56,35 @@ def sees(xy, you, rows):
     return not cuts(xy, you[0], you[1], rows).any()
 
 
+def in_view(view, xy, point):
+    """Does one at xy look there? view: (where he looks or None: all round, so far to each side of it, so far) - None:
+    all round, as far as SEES."""
+    if view is None:
+        return True
+    look, side, far = view
+    dx, dy = point[0] - xy[0], point[1] - xy[1]
+    if math.hypot(dx, dy) > far:
+        return False
+    if look is None or side >= math.pi:
+        return True
+    off = abs(math.remainder(math.atan2(dy, dx) - look, 2 * math.pi))
+    return off <= side
+
+
+def cut_view(view, xy, cells):
+    """The ones of these cells he looks at (see in_view)."""
+    if view is None or not cells:
+        return cells
+    look, side, far = view
+    table = np.array(list(cells), dtype=np.int32)
+    dx, dy = table[:, 0] * CELL - xy[0], table[:, 1] * CELL - xy[1]
+    away = np.hypot(dx, dy)
+    good = away <= far
+    if look is not None and side < math.pi:
+        good &= dx * math.cos(look) + dy * math.sin(look) >= away * math.cos(side)
+    return set(map(tuple, table[good].tolist()))
+
+
 def seen_cells(xy, rows, blocked, far=SEES):
     """{cells} the man at xy sees: closer than SEES (or far) and no wall line between - can_see() for every cell
     around him at once. numpy fills a cells x lines table in one go (python loops: ~100x slower, a frame lost).

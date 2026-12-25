@@ -27,6 +27,7 @@
 #   python -m tools.blackbox --changes             a sample only when it's different from the last one (shorter)
 #   python -m tools.blackbox --bodies              the dead bodies in every sample too (a body that's still orange?)
 #   python -m tools.blackbox --full                everything into ONE file until Ctrl+C (no ring, nothing lost)
+#                                                  + the numbers inside the enemies near you (tools/rawlog.py)
 #   python -m tools.blackbox --keep 20 --rate 60   more history / more samples per second
 #   python -m tools.blackbox --range 250           only the enemies this close (450: the hall of level 7, where one
 #                                                  shot the bot from 270 and no log showed him)
@@ -54,6 +55,7 @@ from core.enemies import (
     matches,
     shelf_cards,
 )
+from core.facing import read_angle, read_way
 from core.hands import KEY_A, KEY_D, KEY_R, KEY_S, KEY_SPACE, KEY_W, KEYBOARD, follow
 from core.memory import (
     X_OFF,
@@ -90,6 +92,7 @@ from core.weapons import (
     read_ammo,
 )
 from tools.moments import LastMoments, Looks, version
+from tools.rawlog import RawLog
 
 SECTIONS = ("you", "inputs", "enemies", "items", "map", "near")
 TRIGGERS = ("death", "stuck", "key", "floor")
@@ -309,6 +312,46 @@ def notify(text):
 VERSION = version()  # once: at the start, as the bot reads its code
 moments = LastMoments()  # your last seconds, told when you die
 looks = Looks()  # what stands still and changes its look
+CHOSE_AGAIN = 0.25
+
+
+class Thoughts:
+    """Who the bot thinks has noticed it, what it goes for and what it would cost (bot/stealth.py) - when it changes."""
+
+    def __init__(self):
+        self.after = set()
+        self.chose, self.when = None, -math.inf
+
+    def new(self, bot, now):
+        """[event]"""
+        events = []
+        after = {man[6]: man for man in bot.get("men") or [] if man[4]}
+        for card in after.keys() - self.after:
+            x, y, way, *_ = after[card]
+            way = "?" if way is None else f"{math.degrees(way) % 360:.0f}"
+            events.append(f"bot noticed by {card:#x} at {x:.0f},{y:.0f}, looks {way}")
+        self.after = set(after)
+        chose = bot.get("chose")
+        if chose and chose[:2] != self.chose and now - self.when > CHOSE_AGAIN:
+            self.chose, self.when = chose[:2], now
+            offers = ", ".join(
+                f"{goal} {self.name(who)} {cost:.2f}"
+                for goal, who, cost in bot.get("offers") or []
+            )
+            goal, who, cost = chose
+            events.append(f"bot chose: {goal} {self.name(who)} {cost:.2f} of: {offers}")
+        return events
+
+    @staticmethod
+    def name(who):
+        """a card in hex, a weapon's spot as x,y"""
+        if isinstance(who, int):
+            return f"{who:#x}"
+        return "-" if who is None else ",".join(f"{v:.0f}" for v in who)
+
+
+thoughts = Thoughts()
+raws = RawLog() if args.full else None  # (tools/rawlog.py)
 
 
 def header(why):
@@ -514,9 +557,14 @@ def describe(card, you, look, lines, table):
     layer, state = read_kind(mem, card, 0, 0x14), read_kind(mem, card, 0, 0x10)
     done = read_u32(mem, card + 0xB4)
     pic = read_u32(mem, card + 0xA0)  # his picture - what he holds?
+    # his +0x78, the way he looks (+0x40, 90 = up) and his speed (px a frame) - core/facing.py
+    turn, way = read_angle(mem, card), read_way(mem, card)
+    turned = "" if turn is None else f"  turn {turn:.0f}"
+    if way is not None:
+        turned += f"  dir {way[0]:.0f}" + (f"  speed {way[1]:.2f}" if way[1] else "")
     return (
         f"{who} {card:#x} {spot(xy)} far {far:3.0f}  rule {rule}  layer {layer:#x}  +0x10 {state:#x}  +0xA0 {pic:#x}"
-        f"  +0xB4 {done}  {'table' if card in table else 'SHELF'}  see={see}{aimed}"
+        f"  +0xB4 {done}  {'table' if card in table else 'SHELF'}  see={see}{turned}{aimed}"
     )
 
 
@@ -559,6 +607,9 @@ last_learned = []  # the bumped cells last told
 last_guns = None  # the bot's map of the weapons last told (without what they're worth)
 last_corner = None  # the corner the bot steps out from, last told
 CORNER_MOVED = 6  # another one: its spot moved this far
+FACING_AGAIN = 15.0  # s
+last_facing = ["", -math.inf]  # what the bot says of its reading the looks, when
+last_try = ""  # how the bot's last try of a floor ended (bot/passing.py)
 last_note = ""  # how the bot's search for the ammo went last (core/ammo_watch.py)
 last_marks = []  # the bot's marked kinds of weapon last told (a boss's floor)
 last_crossed = []  # the doors the bot thinks stand open last told
@@ -917,6 +968,13 @@ try:
         if guns != last_guns and bot:
             events.append(f"bot weapons: {bot_guns(bot)}")
             last_guns = guns
+        # who the bot thinks has noticed it, what it goes for behind their backs and what it would cost (bot/stealth.py)
+        events += thoughts.new(bot, now)
+        # is the number the bot reads their looks from right (core/facing.py)
+        if bot.get("facing") and bot["facing"] != last_facing[0]:
+            if now - last_facing[1] > FACING_AGAIN:
+                last_facing[:] = [bot["facing"], now]
+                events.append(f"bot facing: {bot['facing']}")
         # the corner it steps out from (bot/peek.py): where it waits, how far it steps out, at whom
         corner = bot.get("corner")
         if corner:
@@ -930,6 +988,10 @@ try:
                     + f", a gunman at {told[2][0]},{told[2][1]}"
                 )
                 last_corner = told
+        told_try = (bot.get("passing") or {}).get("last")
+        if told_try and told_try != last_try:
+            last_try = told_try
+            events.append(f"bot try: {last_try}")
         if bot.get("ammo_note") and bot["ammo_note"] != last_note:
             last_note = bot["ammo_note"]
             events.append(f"bot ammo search: {last_note}")
@@ -1102,6 +1164,10 @@ try:
                     if died:
                         deaths.append((now, alive[card]))
                 alive = now_alive
+                if raws is not None:
+                    # the numbers inside them, round the moments that matter (tools/rawlog.py)
+                    for line in raws.frame(now, mem, alive, me, you, "LMB" in held):
+                        events.append(line)
                 if near_text:
                     details += near_text
                     near_text = []

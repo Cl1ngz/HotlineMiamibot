@@ -182,6 +182,70 @@ def shot_boxes(walls):
     ]
 
 
+# an elevator's cabin: one box of the walls' layer, this big, you stand IN it - only its sides stop you, not its middle.
+# Its way out: two wall pieces along one of its sides (this close to it) with a gap this wide between them. Its picture
+# is INSET smaller all round than its box (the logs, level 7: the box 154-264, you got to 176 and no further)
+CABIN = (70, 160)
+CABIN_DOOR = (24, 48)
+CABIN_EDGE = 26
+INSET = 14
+SIDE = 7
+
+
+def cabin_door(box, pieces):
+    """(which side of the cabin's box the way out is on: 0 left, 1 top, 2 right, 3 bottom, where its line is) or None."""
+    for side in (3, 1, 0, 2):
+        along = 0 if side in (1, 3) else 1
+        across = 1 - along
+        near = sorted(
+            piece
+            for piece in pieces
+            if piece[along + 2] - piece[along] >= SHORT
+            and piece[across + 2] - piece[across] <= THICK
+            and abs((piece[across] + piece[across + 2]) / 2 - box[side]) < CABIN_EDGE
+            and piece[along + 2] > box[along]
+            and piece[along] < box[along + 2]
+        )
+        middle = (box[along] + box[along + 2]) / 2
+        before = [piece[along + 2] for piece in near if piece[along + 2] < middle]
+        after = [piece[along] for piece in near if piece[along] > middle]
+        covered = any(piece[along] <= middle <= piece[along + 2] for piece in near)
+        if before and after and not covered:
+            if CABIN_DOOR[0] <= min(after) - max(before) <= CABIN_DOOR[1]:
+                return side, (near[0][across] + near[0][across + 2]) / 2
+    return None
+
+
+def open_cabins(walls):
+    """(real_walls() pairs with every elevator's cabin (see CABIN) as three thin sides, the way out left open;
+    [the room inside each cabin, a box])."""
+    pieces = [
+        box for xy, box in walls if min(box[2] - box[0], box[3] - box[1]) <= THICK
+    ]
+    out, rooms = [], []
+    for xy, box in walls:
+        wide, tall = box[2] - box[0], box[3] - box[1]
+        door = None
+        if CABIN[0] <= min(wide, tall) and max(wide, tall) <= CABIN[1]:
+            door = cabin_door(box, pieces)
+        if door is None:
+            out.append((xy, box))
+            continue
+        inner = [box[0] + INSET, box[1] + INSET, box[2] - INSET, box[3] - INSET]
+        inner[door[0]] = door[1]
+        left, top, right, bottom = inner
+        rooms.append(tuple(inner))
+        sides = {
+            0: (left - SIDE, top, left, bottom),
+            1: (left, top - SIDE, right, top),
+            2: (right, top, right + SIDE, bottom),
+            3: (left, bottom, right, bottom + SIDE),
+        }
+        del sides[door[0]]
+        out += [(xy, side) for side in sides.values()]
+    return out, rooms
+
+
 # x * cy - y * cx
 # which side of the line a-b c is on: + one side, - the other, 0 = on the line
 def side(a, b, c):

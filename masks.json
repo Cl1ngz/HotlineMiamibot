@@ -1,0 +1,24 @@
+{
+    "about": "The mask choice at a chapter's start. place: how many presses of S from Richard down to it (minus: of W, up - the list goes round). open: coloured in the user's videos of Dec 23 and 24 2026 (false: black, 'unavailable'). what: said on web pages, NOT tested in our game. worn: the one put on last - the list opens on it.",
+    "puts_on": "0x10d",
+    "worn": "Earl",
+    "masks": {
+        "Richard": {"place": 0, "open": true, "animal": "rooster", "what": "nothing", "source": "the name seen in the videos"},
+        "Rasmus": {"place": 1, "open": true, "animal": "owl", "what": "an eye for secrets", "source": "the name and what it does seen in the videos"},
+        "Tony": {"place": 2, "open": true, "animal": "tiger", "what": "deadlier punches", "source": "gametips.gg, untested"},
+        "Aubrey": {"place": 3, "open": true, "animal": "pig", "what": "more guns lie about", "source": "gametips.gg, untested"},
+        "Don Juan": {"place": 4, "open": true, "animal": "horse", "what": "doors kill", "source": "gametips.gg, tvtropes, untested"},
+        "Graham": {"place": 5, "open": true, "animal": "rabbit", "what": "you walk faster", "source": "gametips.gg, untested"},
+        "Dennis": {"place": 6, "open": true, "animal": "wolf", "what": "you start with a knife", "source": "gametips.gg, untested"},
+        "George": {"place": 7, "open": true, "animal": "giraffe", "what": "you look further", "source": "gametips.gg, untested"},
+        "Ted": {"place": 8, "open": true, "animal": "dog", "what": "dogs leave you alone", "source": "gametips.gg, untested"},
+        "Rufus": {"place": 9, "open": true, "animal": "elephant", "what": "you survive 1 bullet", "source": "gametips.gg, untested"},
+        "Rami": {"place": 10, "open": true, "animal": "camel", "what": "more ammo", "source": "gametips.gg, untested"},
+        "Willem": {"place": 11, "open": false, "animal": "monkey", "what": "you take their weapons", "source": "gametips.gg, untested"},
+        "Earl": {"place": -5, "open": true, "animal": "walrus", "what": "you survive 2 bullets (tvtropes: three)", "source": "gametips.gg, tvtropes, untested"},
+        "Jones": {"place": -4, "open": false, "animal": "alligator", "what": "more blood", "source": "gametips.gg, untested"},
+        "Carl": {"place": -3, "open": true, "animal": "grasshopper", "what": "you start with a drill", "source": "gametips.gg, untested"},
+        "Jake": {"place": -2, "open": false, "animal": "snake", "what": "throws kill", "source": "gametips.gg, untested"},
+        "Richter": {"place": -1, "open": false, "animal": "rat", "what": "you start with a silenced gun", "source": "gametips.gg, untested"}
+    }
+}

@@ -1,6 +1,7 @@
 {
   "0": {
     "name": "M16",
+    "fires": [5, 6, 960, 1],
     "kind": "gun",
     "hand": "0x39",
     "fire": "0x28",
@@ -9,6 +10,7 @@
   },
   "1": {
     "name": "Shotgun",
+    "fires": [60, 12, 840, 6],
     "kind": "gun",
     "hand": "0x40",
     "fire": "0x29",
@@ -42,11 +44,12 @@
     "name": "Knife",
     "kind": "melee",
     "hand": "0x6D",
-    "rank": 4,
+    "rank": 5,
     "enemy": ["0x3c"]
   },
   "6": {
     "name": "Double Barrel",
+    "fires": [15, 20, 780, 6],
     "kind": "gun",
     "hand": ["0x64", "0x14a"],
     "fire": ["0x5f", "0x60", "0x150", "0x151"],
@@ -56,22 +59,26 @@
   },
   "7": {
     "name": "Silenced Pistol",
+    "fires": [10, 6, 960, 1],
     "kind": "gun",
     "hand": "0x89",
     "fire": "0x8b",
+    "ammo": 13,
     "enemy": ["0x8a"]
   },
   "8": {
     "name": "Katana",
     "kind": "melee",
     "hand": "0xA8",
-    "rank": 5
+    "rank": 4
   },
   "9": {
     "name": "Uzi",
+    "fires": [4, 10, 960, 1],
     "kind": "gun",
     "hand": "0xb1",
     "fire": "0xb2",
+    "ammo": 30,
     "enemy": ["0x328", "0x329", "0x32a"],
     "calm": ["0x328", "0x329"],
     "stays": ["0x328", "0x329", "0x32a"]
@@ -80,20 +87,23 @@
     "name": "Magnum",
     "kind": "gun",
     "hand": "0xaf",
-    "fire": "0xb0"
+    "fire": "0xb0",
+    "ammo": 6
   },
   "11": {
     "name": "Scorpion",
-    "kind": "gun"
+    "kind": "gun",
+    "ammo": 20
   },
   "12": {
     "name": "MP5",
-    "kind": "gun"
+    "kind": "gun",
+    "ammo": 32
   },
   "13": {
     "name": "Pool Cue",
     "kind": "melee",
-    "rank": 1
+    "rank": 2
   },
   "14": {
     "name": "Broken Pool Cue",
@@ -103,17 +113,17 @@
   "15": {
     "name": "Fire Axe",
     "kind": "melee",
-    "rank": 1
+    "rank": 0.8
   },
   "16": {
     "name": "Nightstick",
     "kind": "melee",
-    "rank": 1
+    "rank": 4
   },
   "17": {
     "name": "Crowbar",
     "kind": "melee",
-    "rank": 1
+    "rank": 2
   },
   "18": {
     "name": "Machete",
@@ -124,7 +134,7 @@
   "19": {
     "name": "Sledgehammer",
     "kind": "melee",
-    "rank": 1
+    "rank": 0.6
   },
   "20": {
     "name": "Trophy",
@@ -150,7 +160,7 @@
     "name": "Bottle",
     "kind": "melee",
     "hand": "0xA2",
-    "rank": 1
+    "rank": 0.5
   },
   "29": {
     "name": "Can",

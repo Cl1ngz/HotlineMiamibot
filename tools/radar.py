@@ -20,8 +20,12 @@
 #   yellow cone        = the slice of it the bot aims into
 #   yellow ring, line  = the corner it waits behind, how far it steps out, at whom (dashed)
 #   red line           = a gunman who has the bot in his line - the thicker the sooner he shoots
+#   small wedge        = where each of them looks: grey - doesn't know about you, red - after you
+#   the table on the left = how often the bot passes each level and floor without dying, of its last 20 tries
+#                        (bot/passing.py). F8 in the game: away / back
 #
 #   python -m tools.radar             on Hyprland's top layer, in the bottom-right corner
+#   python -m tools.radar --no-table  without the table (F8 still brings it)
 #   python -m tools.radar --window    in a normal window
 import json
 import math
@@ -38,6 +42,7 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 
 from core.enemies import find_aim, find_me_card, is_enemy, load_rules  # noqa: E402
+from core.hands import key_held  # noqa: E402
 from core.memory import (
     X_OFF,
     Y_OFF,
@@ -56,6 +61,11 @@ SIZE = 420  # the map part, in pixels
 MARGIN = 15  # empty space inside the radar's edge
 TOP = 24  # strip at the top: what the bot is doing
 TEXT = 22  # strip at the bottom: the numbers
+TABLE = (
+    150  # the table with the pass rates, left of the map: this wide, a row this high
+)
+ROW = 15
+KEY_F8 = 0x42  # DirectInput's number for F8 - the table away / back
 # what the bot is doing - hmbot.py writes it here (the same name is in hmbot.py)
 NOW_FILE = "/tmp/hmbot_now.json"
 # older than this = the bot isn't running (or is stuck)
@@ -66,6 +76,7 @@ NEW_FLOOR_JUMP = (
     100  # you moved this far between two frames: a new floor - start the map over
 )
 KNOCKED = (0x16, 0x12B)
+LOOK_LONG = 70  # the wedge that shows where one of them looks, in the game's pixels
 # weapon kind -> colour (r, g, b from 0 to 1); weapons nobody named yet get GREY
 KIND_COLOURS = {
     "melee": (0.3, 0.75, 1.0),  # light blue - walk up and hit
@@ -93,6 +104,7 @@ floor = {
     "stairs": None,
     "car": None,
 }
+table = {"shown": "--no-table" not in sys.argv, "key": False}
 
 
 def new_floor():
@@ -205,6 +217,43 @@ def text(cr, x, y, words, colour=(1, 1, 1), size=13):
     cr.show_text(words)
 
 
+def rate_colour(passed, tries):
+    """Red 0%, yellow 50%, green 100%, grey - not tried."""
+    if not tries:
+        return (0.55, 0.55, 0.6)
+    rate = passed / tries
+    return (min(1, 2 - 2 * rate) * 0.9 + 0.1, min(1, 2 * rate) * 0.75 + 0.25, 0.25)
+
+
+def draw_table(cr, told, height):
+    """How often each level (and its floors) is passed: the level, %, passed / tries - bright where you are."""
+    y = 17
+    title = f"TEST x{told['test']}" if told["test"] else "passed"
+    text(cr, 8, y, title + (" (no menu)" if told["off"] else ""), (0.4, 1, 1), 12)
+    rows = []
+    for name, passed, tries, here, floors in told["table"]:
+        rows.append((name, passed, tries, here, True))
+        # a level of one floor needs no second row
+        rows += [(f" {f[0][:4]}", *f[1:], False) for f in floors if len(floors) > 1]
+    # too many: the ones round where you are
+    room = int((height - TOP) / ROW) - 1
+    at = max((i for i, row in enumerate(rows) if row[3]), default=0)
+    first = max(0, min(at - room + 2, len(rows) - room))
+    for name, passed, tries, here, level in rows[first : first + room]:
+        y += ROW
+        if here:
+            cr.set_source_rgba(1, 1, 1, 0.16)
+            cr.rectangle(4, y - ROW + 4, TABLE - 8, ROW)
+            cr.fill()
+        size = 13 if level else 11
+        colour = rate_colour(passed, tries)
+        text(cr, 8, y, name, (1, 1, 1) if here or level else (0.75, 0.75, 0.8), size)
+        text(
+            cr, 54, y, f"{100 * passed / tries:3.0f}%" if tries else "  -", colour, size
+        )
+        text(cr, 98, y, f"{passed}/{tries}", (0.75, 0.75, 0.8), 11)
+
+
 def on_draw(widget, cr):
     # see-through dark background
     cr.set_operator(cairo.OPERATOR_SOURCE)
@@ -214,9 +263,15 @@ def on_draw(widget, cr):
     cr.select_font_face("monospace")
     width = widget.get_allocated_width()
     height = widget.get_allocated_height()
+    bot = read_bot()
+    if table["shown"]:
+        if bot is not None and bot.get("passing"):
+            draw_table(cr, bot["passing"], height)
+        # the rest of it as if the table wasn't there
+        cr.translate(TABLE, 0)
+        width -= TABLE
 
     # the top strip: what the bot is doing
-    bot = read_bot()
     if bot is None:
         text(cr, MARGIN, 17, "bot: not running", (0.6, 0.6, 0.6), 12)
     else:
@@ -265,6 +320,16 @@ def on_draw(widget, cr):
                 cr.line_to(*to_radar(xy))
             cr.close_path()
             cr.fill()
+
+    # where each of them looks (bot/stealth.py)
+    for x, y, facing, wide, after, *_ in (bot or {}).get("men") or []:
+        if facing is None:
+            continue
+        cr.set_source_rgba(*((1, 0.15, 0.1, 0.45) if after else (0.8, 0.8, 0.85, 0.25)))
+        cr.move_to(*to_radar((x, y)))
+        cr.arc(*to_radar((x, y)), LOOK_LONG * zoom, facing - wide, facing + wide)
+        cr.close_path()
+        cr.fill()
 
     # walls: grey lines
     cr.set_source_rgb(0.45, 0.45, 0.5)
@@ -444,7 +509,27 @@ def on_draw(widget, cr):
     )
 
 
+def fit_window():
+    """The window as wide as the map, and the table when it's shown."""
+    wide = SIZE + (TABLE if table["shown"] else 0)
+    win.set_size_request(wide, SIZE + TOP + TEXT)
+    win.resize(wide, SIZE + TOP + TEXT)
+
+
+def table_key():
+    """F8 pressed in the game (its own keyboard row, like the blackbox's F9)?"""
+    try:
+        down = key_held(mem, KEY_F8)
+    except OSError:
+        return
+    if down and not table["key"]:
+        table["shown"] = not table["shown"]
+        fit_window()
+    table["key"] = down
+
+
 def tick():
+    table_key()
     area.queue_draw()  # "please redraw" -> GTK calls on_draw
     return True  # keep the timer running
 
@@ -482,7 +567,7 @@ if __name__ == "__main__":
             win, GtkLayerShell.KeyboardMode.NONE
         )  # never steal the keyboard
 
-    win.set_size_request(SIZE, SIZE + TOP + TEXT)
+    fit_window()
     win.set_app_paintable(True)
     visual = win.get_screen().get_rgba_visual()  # allows see-through pixels
     if visual:

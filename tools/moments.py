@@ -14,6 +14,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # the folders the bot's code lives in (+ hmbot.py and the .json files)
 CODE = ("bot", "core")
 
+# ...and the ones that only count the tries: another version of them plays the same (code_sum)
+COUNTERS = ("bot/passing.py", "bot/menu.py", "bot/share.py", "core/tries.py")
+COUNTERS += ("core/history.py", "core/screen.py")
+
 KEPT = 3.0  # LastMoments: this many seconds
 # Looks: it stood on its spot this long (blood, shells and smoke don't), changes told at most on one floor
 STOOD_FOR = 3.0
@@ -61,6 +65,23 @@ def version():
         f"bot {total.hexdigest()[:8]}, commit {git('rev-parse', '--short', 'HEAD') or '?'}"
         + (f", changed: {' '.join(changed)}" if changed else "")
     )
+
+
+def code_sum():
+    """The name of what plays: a sum of the code and the weapons' list. Not of what the bot learns while playing
+    (doors.json, bombs.json...: version()'s sum changes with every fake door) - for the pass rates (bot/passing.py).
+    """
+    total = hashlib.md5()
+    for name in code_files():
+        name = name.replace(os.sep, "/")
+        if name in COUNTERS or name.endswith(".json") and name != "weapon_names.json":
+            continue
+        try:
+            with open(os.path.join(ROOT, name), "rb") as f:
+                total.update(name.encode() + f.read())
+        except OSError:
+            continue
+    return total.hexdigest()[:8]
 
 
 class LastMoments:

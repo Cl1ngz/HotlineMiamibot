@@ -25,7 +25,8 @@ def status(text):
 
 def share(plan, eyes, legs):
     """Tell tools/radar.py what the bot is doing: a small file, written whole (the radar never reads half of it)."""
-    from . import peek  # (loaded after this file)
+    from . import passing, peek, stealth  # (loaded after this file)
+    from .see import facing
 
     data = {
         "time": time.time(),
@@ -53,14 +54,20 @@ def share(plan, eyes, legs):
         "counted": arsenal.shots_left(eyes),
         "ammo_note": game.ammo_watch.note if game.ammo_watch is not None else "",
         "guns": arsenal.told(eyes),
+        # is the number their looks are read from right (core/facing.py)
+        "facing": facing.told(),
         # how far each gunman who has you in his line is (the deaths: how many, for how long)
         "line": in_line(eyes),
+        # how often it passes each level and floor (bot/passing.py)
+        "passing": passing.told(eyes),
         # what the bot sees from where it stands and the cone it aims into, the corner it steps out from (bot/peek.py)
         # - for the radar
         "view": outline(view(eyes.you, eyes.line_rows)),
         "cone": cone(plan, eyes),
         "leaves": [outline(leaf) for leaf in eyes.leaves.values()],
         **peek.told(eyes, eyes.you_seen_at),
+        # where each of them looks, who has noticed you, what it chose and why (bot/stealth.py)
+        **stealth.told(eyes),
     }
     with open(NOW_FILE + ".tmp", "w") as f:
         json.dump(data, f)

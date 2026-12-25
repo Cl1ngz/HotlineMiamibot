@@ -73,6 +73,12 @@ KEY_A = 0x1E
 KEY_S = 0x1F
 KEY_D = 0x20
 KEY_R = 0x13
+# the menu's keys (bot/menu.py). The game runs under Proton: its row goes by Windows' numbers (DirectInput) - the
+# arrows aren't where Linux has them (103, 108)
+KEY_ESC = 0x01
+KEY_ENTER = 0x1C
+KEY_UP = 0xC8
+KEY_DOWN = 0xD0
 
 
 def key_down(mem, mem_rw, key):
@@ -83,6 +89,11 @@ def key_down(mem, mem_rw, key):
 def key_up(mem, mem_rw, key):
     """Let go of a key."""
     os.pwrite(mem_rw, RELEASED, follow(mem, KEYBOARD) + key)
+
+
+def key_held(mem, key):
+    """Is the key down now - yours or the bot's?"""
+    return read_bytes(mem, 1, follow(mem, KEYBOARD) + key) == HELD
 
 
 def follow(mem, chain):

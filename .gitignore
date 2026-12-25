@@ -11,3 +11,6 @@ ammo_find.json
 card_diff.json
 ammo_chains.json
 phantom_diff.json
+passing.json
+passing_log.jsonl
+core/ahead.built*

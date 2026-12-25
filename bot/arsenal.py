@@ -5,18 +5,20 @@
 #   update(eyes, floor, now)    every scan: where it landed, and eyes.weapons with what each one is worth
 #   shots_left(eyes)            in the gun in your hand
 #   reachable(eyes, spots, most) the ones you can walk to (not on a counter, not behind a wall's edge)
-#   stand(eyes, xy)             where to stand to take that one
-# The rule for a swap is in decide.py: only for one worth SWAP_GAIN kills more - so never one empty gun for another,
-# and never back and forth: the one put down is worth less than the one taken.
+#   items(eyes)                 [Item] everything lying there, since when
+#   takes(eyes, you)            the Item the right button takes where you stand
+#   stand(eyes, xy)             where to stand to take that one, and not an older one by it
+#   took(eyes, old_hand, now)   something came into your hand: it's off the map at once
+# Which one to go for, what may be thrown or put down: bot/loadout.py
 import math
+from dataclasses import dataclass
 
 from core.path import cell_of, middle, steps_map
 from core.walls import can_see
-from core.weapons import gun_frame
+from core.weapons import gun_frame, pictures
 
 from . import game
-from .act import GRAB_SAME, GRAB_STUCK
-from .config import GRAB_REACH, GUN_RANK
+from .config import EMPTY_HANDS, GRAB_REACH, GRAB_SAME, GRAB_STUCK, GUN_RANK
 
 # of the shots at someone this many kill him (the logs, 389 shots of the M16, the shotgun and the Double Barrel)
 HIT = 0.55
@@ -32,16 +34,15 @@ QUICK = 0.5
 # the next floor's
 SPARE_KILLS = 1
 NEXT_FLOOR = 8
-# a gun good for fewer kills than this, more of them left: worth less than any melee weapon, more than fists (the logs,
-# kills for each death: the M16 18.6, melee weapons 9.6, the shotgun 7.8, fists 6.5, the Double Barrel 4.4)
-FEW_KILLS = 1.5
-FEW_WORTH = 0.5
+# (a gun good for one more kill was worth less than any melee weapon here once: a Double Barrel 2/2 put down for a bat
+# among gunmen, 5 times in one log)
 # a swap takes a walk and a press, under fire: only for a gun good for this many kills more
 SWAP_GAIN = 1.0
 WALK_COST = 0.05  # ...and this many for every step (16) to it
 WALK_MOST = 40
 # the gun you left lands this long after it left the hand (thrown ~1 s) - a new gun of its kind by then = it
 LANDS_IN = 2.0
+GONE_BY = 0.35  # the floor's list has lost the gun you took by then
 SWAP_SHOWS = 1.0  # the gun pressed for is gone from the floor this soon after the press
 # one of the map not on the floor this long, you this close to its spot: someone took it
 GONE_FOR = 1.0
@@ -53,7 +54,18 @@ SAME_SPOT = 10  # a gun this close to where one of the map lies is that one
 # weapon in hand (you: "it swaps all the time")
 PILE = 34
 SWAPS_MOST = 2
-SAME_SPOT = 1.0  # a weapon that lies still keeps its spot to the pixel
+# ...now we know which: the OLDEST one within TAKE_REACH, the one that has lain there the longest, never mind how close
+# (the logs, 63 presses at piles that came to lie one by one in the last 6 s: the oldest 57 times, the nearest 22). The one
+# you put down goes to the end of the line. With none that close the button throws what you hold
+TAKE_REACH = 30
+SAME_AGE = 0.3  # two that came to lie this close in time: the older one isn't sure (a look every 0.25 s)
+SLID = 60  # a weapon slides this far at most between two looks: it's the same one
+FROM_THE_START = 1.0  # seen this soon after you came: it has lain there from the start
+# the one just taken stays on the floor's list till the next look: not one to press for again (the logs: a shotgun
+# taken, the next press 0.13 s later threw it)
+TOOK_FOR = 0.6
+PRESS_SHOWS = 0.3  # what the button took shows in your hand by then (0.16-0.21 s)
+STILL_SPOT = 1.0  # a weapon that lies still keeps its spot to the pixel
 # you can take a weapon from a cell this many steps from its own at most, with nothing between
 TAKE_CELLS = 2
 
@@ -71,17 +83,15 @@ def kills(frame, shots):
 
 
 def worth(frame, shots, foes):
-    """What a weapon is worth now: 0 nothing (an empty gun), FEW_WORTH a gun for one more kill, 1-5 a melee weapon
-    (its "rank"), GUN_RANK + the kills a gun is good for - no more than there are foes to kill (0: the floor is
-    clear, the next one's count)."""
+    """What a weapon is worth now: 0 nothing (an empty gun), 1-5 a melee weapon (its "rank"), GUN_RANK + the kills a gun is
+    good for - no more than there are foes to kill (0: the floor is clear, the next one's count).
+    """
     info = game.names.get(frame, {})
     if info.get("kind") != "gun":
         return info.get("rank", 0)
     if shots == 0:
         return 0
     good_for = kills(frame, shots)
-    if good_for < FEW_KILLS and foes > good_for:
-        return FEW_WORTH
     need = foes + SPARE_KILLS if foes else NEXT_FLOOR
     good_for = min(good_for, need)
     return GUN_RANK + good_for + (QUICK if magazine(frame) >= RIFLE else 0)
@@ -117,7 +127,7 @@ def lying(eyes, x, y, frame):
     return None
 
 
-def taken(eyes, frame):
+def taken(eyes, frame, now):
     """This gun just came into your hand: its shots, if it's one you left here - None: not known."""
     if eyes.lost_gun is not None and eyes.lost_gun[0] == frame:
         # never left it: the hand only showed a picture we don't know for a moment
@@ -130,21 +140,269 @@ def taken(eyes, frame):
     ]
     if not near:
         return None
-    gun = min(near, key=lambda gun: math.dist(gun[:2], eyes.you))
+    others = [
+        spot
+        for spot in eyes.floor_guns
+        if spot[2] == frame
+        and math.dist(spot[:2], eyes.you) < GRAB_STUCK
+        and lying(eyes, *spot) is None
+    ]
+    if others:
+        # one of ours or a new one of that kind right by it: the floor tells soon which is gone (update). The old way
+        # - ours, always - and a full shotgun was an empty one, swapped for it (the simulator)
+        eyes.took_one_of = (frame, near, now)
+        return None
+    # (the oldest one in reach - see TAKE_REACH)
+    gun = min(near, key=lambda gun: (born(eyes, gun), math.dist(gun[:2], eyes.you)))
     eyes.left_guns.remove(gun)
     return gun[3]
+
+
+def born(eyes, spot):
+    """Since when (x, y, frame...) has lain there - not known: from the start."""
+    return eyes.floor_all.get((round(spot[0]), round(spot[1]), spot[2]), -math.inf)
+
+
+def which_one(eyes, guns, now):
+    """The gun we took lay by ours of the same kind (see taken): which of them is gone from the floor?"""
+    if eyes.took_one_of is None:
+        return
+    frame, near, when = eyes.took_one_of
+    if now - when < GONE_BY:
+        return
+    eyes.took_one_of = None
+    gone = [
+        gun
+        for gun in near
+        if gun in eyes.left_guns
+        and not any(
+            spot[2] == frame and math.dist(spot[:2], gun[:2]) < STILL_SPOT
+            for spot in guns
+        )
+    ]
+    if gone and eyes.gun and gun_frame(eyes.hand, game.names) == frame:
+        eyes.left_guns.remove(gone[0])
+        fired = eyes.fired_with
+        in_hand(eyes, frame, gone[0][3])
+        eyes.fired_with += fired
 
 
 def forget(eyes):
     """Another floor, or this one from its start: other weapons lie about."""
     eyes.left_guns, eyes.left_gone, eyes.swaps = [], {}, []
-    eyes.lost_gun = eyes.pressed_for = None
+    eyes.lost_gun = eyes.pressed_for = eyes.took_one_of = None
+    eyes.floor_all, eyes.just_took, eyes.put_down = {}, None, None
+
+
+def held_kind(hand):
+    """The frame of what this hand picture shows (at rest, a gun firing too), None: nothing we know."""
+    return next(
+        (
+            frame
+            for frame, info in game.names.items()
+            if hand in pictures(info, "hand")
+            or info.get("kind") == "gun"
+            and hand in pictures(info, "fire")
+        ),
+        None,
+    )
+
+
+def took(eyes, now):
+    """Your hand shows another picture than a frame ago. Another weapon: what you held lies somewhere in a moment, what you
+    took is off the map at once."""
+    old, new = eyes.held_item, held_kind(eyes.hand)
+    if new is None and eyes.hand not in EMPTY_HANDS:
+        # a swing, an execution - or a weapon as another mask draws it: right after a press for one it's that one
+        if (
+            eyes.pressed_for is None
+            or not 0.1 < now - eyes.pressed_for[3] < PRESS_SHOWS
+        ):
+            return
+        new = eyes.pressed_for[2]
+    if new == old:
+        return
+    eyes.held_item = new
+    if old is not None:
+        eyes.put_down = (old, now)
+    if new is None:
+        return
+    near = [
+        item
+        for item in items(eyes)
+        if item.frame == new and math.dist(item.xy, eyes.you) <= GRAB_STUCK + GRAB_REACH
+    ]
+    if not near:
+        return
+    first = min(
+        near,
+        key=lambda item: (
+            math.dist(item.xy, eyes.you) > TAKE_REACH,
+            item.born,
+            math.dist(item.xy, eyes.you),
+        ),
+    )
+    key = (*first.xy, first.frame)
+    eyes.just_took = (key, now)
+    eyes.floor_all = {
+        spot: when for spot, when in eyes.floor_all.items() if spot != key
+    }
+    kept = [
+        (weapon, there)
+        for weapon, there in zip(eyes.weapons, eyes.floor_weapons)
+        if rounded(there) != key
+    ]
+    eyes.weapons = [weapon for weapon, _ in kept]
+    eyes.floor_weapons = [there for _, there in kept]
+
+
+def rounded(spot):
+    return round(spot[0]), round(spot[1]), spot[2]
+
+
+def track(eyes, floor, now):
+    """eyes.floor_all {(x, y, frame): since when} of everything on the floor - one that slid on since the last look is as old
+    as it was, one you put down as old as that."""
+    here = [rounded(spot) for spot in floor]
+    if eyes.just_took is not None:
+        if now - eyes.just_took[1] > TOOK_FOR or eyes.just_took[0] not in here:
+            eyes.just_took = None
+        else:
+            here.remove(eyes.just_took[0])
+    known = {spot: eyes.floor_all[spot] for spot in here if spot in eyes.floor_all}
+    gone = [spot for spot in eyes.floor_all if spot not in known]
+    for spot in here:
+        if spot in known:
+            continue
+        if (
+            eyes.put_down is not None
+            and eyes.put_down[0] == spot[2]
+            and now - eyes.put_down[1] < LANDS_IN
+        ):
+            known[spot], eyes.put_down = eyes.put_down[1], None
+            continue
+        slid = [
+            was
+            for was in gone
+            if was[2] == spot[2] and math.dist(was[:2], spot[:2]) < SLID
+        ]
+        if slid:
+            was = min(slid, key=lambda was: math.dist(was[:2], spot[:2]))
+            gone.remove(was)
+            known[spot] = eyes.floor_all[was]
+        elif now - eyes.arrived_at < FROM_THE_START:
+            known[spot] = eyes.arrived_at
+        else:
+            known[spot] = now
+    eyes.floor_all = known
+
+
+@dataclass
+class Item:
+    """A weapon lying on the floor."""
+
+    xy: tuple
+    frame: int
+    shots: int | None = None  # None: never held
+    born: float = -math.inf  # lies there since
+    steps: int = 0  # the walk to it
+
+    @property
+    def gun(self):
+        return game.names.get(self.frame, {}).get("kind") == "gun"
+
+    @property
+    def empty(self):
+        return self.gun and self.shots == 0
+
+    @property
+    def rank(self):
+        """How good a blade it is, 1 to 5 (weapon_names.json)."""
+        return 0 if self.gun else game.names.get(self.frame, {}).get("rank", 0)
+
+    @property
+    def kills(self):
+        return kills(self.frame, self.shots) if self.gun else 0
+
+    @property
+    def name(self):
+        name = game.names.get(self.frame, {}).get("name", f"weapon {self.frame}")
+        return name if not self.gun or self.shots is None else f"{name} {self.shots}"
+
+
+def items(eyes):
+    """[Item] everything lying on the floor, what we'd never take too."""
+    found = []
+    for (x, y, frame), since in eyes.floor_all.items():
+        ours = lying(eyes, x, y, frame)
+        found.append(Item((x, y), frame, None if ours is None else ours[3], since))
+    return found
+
+
+def takes(eyes, you, reach=TAKE_REACH):
+    """The Item the right button takes where you stand: the oldest one in reach. None: none (it throws what you hold)."""
+    near = [item for item in items(eyes) if math.dist(item.xy, you) <= reach]
+    return min(near, key=lambda i: (i.born, math.dist(i.xy, you)), default=None)
+
+
+def same_or_better(item, than):
+    """Would we take this one as gladly?"""
+    if item.empty:
+        return False
+    if than.gun:
+        return item.gun and item.kills >= than.kills - 0.5
+    return item.gun or item.rank >= than.rank
+
+
+# where to look for a spot to take one of a pile from
+RING = [
+    (far * math.cos(turn * math.pi / 8), far * math.sin(turn * math.pi / 8))
+    for far in (6, 12, 18, 23)
+    for turn in range(16)
+]
+CLEAR_OF = TAKE_REACH + 4  # ...this far from the older ones: you stop a few px off
+
+
+def place_for(eyes, xy):
+    """Where to stand so the button takes the weapon at xy and not an older, worse one by it: the closest spot to you in
+    reach of it and out of reach of those - xy itself: nothing older there. None: no such spot.
+    """
+    all_of = items(eyes)
+    mine = min(all_of, key=lambda i: math.dist(i.xy, xy), default=None)
+    if mine is None or math.dist(mine.xy, xy) > GRAB_SAME:
+        return xy
+    older = [
+        i.xy
+        for i in all_of
+        if i is not mine
+        and i.born < mine.born + SAME_AGE
+        and not same_or_better(i, mine)
+        and math.dist(i.xy, xy) < CLEAR_OF + TAKE_REACH
+    ]
+    if not any(math.dist(other, xy) <= CLEAR_OF for other in older):
+        return xy
+    best = None
+    for dx, dy in RING:
+        spot = (xy[0] + dx, xy[1] + dy)
+        if (
+            any(math.dist(other, spot) <= CLEAR_OF for other in older)
+            or cell_of(spot) in eyes.blocked
+            or not can_see(spot, xy, eyes.lines)
+        ):
+            continue
+        far = math.dist(spot, eyes.you)
+        if best is None or far < best[0]:
+            best = (far, spot)
+    return None if best is None else best[1]
 
 
 def changed(eyes, old, new, shots, now):
     """The gun in your hand is another one now (None: no gun): old left with this many shots, new came."""
+    # (no swap for one of its own kind then - swapped_same() took the new shotgun for one we put down, and forgot that
+    # the M16 it was swapped for is empty: back for it later)
+    eyes.pressed_for = None
     if new is not None:
-        in_hand(eyes, new, taken(eyes, new))
+        in_hand(eyes, new, taken(eyes, new, now))
     if old is not None:
         gun_left(eyes, old, shots, now)
 
@@ -174,9 +432,11 @@ def swapped_same(eyes, guns, now):
     if now - when > SWAP_SHOWS or frame != gun_frame(eyes.hand, game.names):
         eyes.pressed_for = None
         return
-    if any(g[2] == frame and math.dist(g[:2], (x, y)) < SAME_SPOT for g in guns):
+    if any(g[2] == frame and math.dist(g[:2], (x, y)) < STILL_SPOT for g in guns):
         return  # still there: not yet, or the press took nothing (yours falls right by it, not on its very spot)
     eyes.pressed_for = None
+    eyes.swapped_at = now  # (decide.py: its dry clicks don't count for this one)
+    eyes.put_down = (frame, when)
     ours = lying(eyes, x, y, frame)
     gun_left(eyes, frame, shots_left(eyes), now)
     in_hand(eyes, frame, ours[3] if ours else None)
@@ -208,6 +468,11 @@ def update(eyes, floor, now, seen_now):
         if game.names.get(frame, {}).get("kind") == "gun"
     }
     swapped_same(eyes, guns, now)
+    which_one(eyes, guns, now)
+    track(eyes, floor, now)
+    if eyes.just_took is not None:
+        # still on the list, in your hand already
+        floor = [spot for spot in floor if rounded(spot) != eyes.just_took[0]]
     if eyes.lost_gun is not None and now - eyes.lost_gun[1] > LANDS_IN:
         eyes.lost_gun = None
     if eyes.lost_gun is not None:
@@ -288,7 +553,7 @@ def stand(eyes, xy):
     M16 by a wash basin, the way to its cell went round the whole house from the other side of the wall).
     """
     if cell_of(xy) not in eyes.blocked:
-        return xy
+        return place_for(eyes, xy) or xy
     cell = beside(eyes, xy, steps_round(eyes, WALK_MOST))
     return xy if cell is None else middle(cell)
 

@@ -149,6 +149,72 @@ def find_path(start, goal, blocked, max_cells=MAX_CELLS, costly=(), extra=0, are
     return path
 
 
+# the legs' own way (fast_way): slanting too - two keys held walk you 207 px/s, one 180 (the logs, 11000 looks), so a
+# slanting step (22.6) takes this many straight ones
+SLANT = 1.23
+SLANTS = [(1, 1), (1, -1), (-1, 1), (-1, -1)]
+
+
+def fast_way(start, goal, blocked, max_cells=MAX_CELLS, costly=(), extra=0, area=None):
+    """find_path(), but the way that takes the shortest TIME to walk: slanting across open floor, not round it in a
+    square corner - never across a wall's corner (both cells beside the slant have to be free). For walk() only: the others
+    count the steps of find_path()'s ways."""
+    start_cell, goal_cell = cell_of(start), cell_of(goal)
+    if start_cell in blocked:
+        around = [
+            (start_cell[0] + dx, start_cell[1] + dy)
+            for dx in (-1, 0, 1)
+            for dy in (-1, 0, 1)
+        ]
+        free = [cell for cell in around if cell not in blocked]
+        if free:
+            start_cell = min(free, key=lambda c: math.dist(middle(c), start))
+    if area is not None:
+        left = min(area[0], start_cell[0], goal_cell[0])
+        top = min(area[1], start_cell[1], goal_cell[1])
+        right = max(area[2], start_cell[0], goal_cell[0])
+        bottom = max(area[3], start_cell[1], goal_cell[1])
+
+    def far(cell):
+        dx, dy = abs(cell[0] - goal_cell[0]), abs(cell[1] - goal_cell[1])
+        return max(dx, dy) - min(dx, dy) + SLANT * min(dx, dy)
+
+    came_from, cost_to = {start_cell: None}, {start_cell: 0.0}
+    todo = [(far(start_cell), 0.0, start_cell)]
+    best, tried = start_cell, 0
+    while todo and tried < max_cells:
+        _, cost, here = heapq.heappop(todo)
+        if here == goal_cell:
+            break
+        if cost > cost_to[here]:
+            continue
+        tried += 1
+        if far(here) < far(best):
+            best = here
+        x, y = here
+        for dx, dy in STEPS + SLANTS:
+            nxt = (x + dx, y + dy)
+            if nxt in blocked and (nxt != goal_cell or (dx and dy)):
+                continue
+            if dx and dy and ((x + dx, y) in blocked or (x, y + dy) in blocked):
+                continue
+            if area is not None and not (
+                left <= nxt[0] <= right and top <= nxt[1] <= bottom
+            ):
+                continue
+            step = cost + (SLANT if dx and dy else 1) + (extra if nxt in costly else 0)
+            if step >= cost_to.get(nxt, math.inf):
+                continue
+            cost_to[nxt], came_from[nxt] = step, here
+            heapq.heappush(todo, (step + far(nxt), step, nxt))
+    cell = goal_cell if goal_cell in came_from else best
+    way = []
+    while cell is not None:
+        way.append(middle(cell))
+        cell = came_from[cell]
+    return way[::-1]
+
+
 def steps_map(start, blocked, most, area=None):
     """{cell: steps} - the steps (CELL each, the moves find_path makes) from start to every free cell at most
     `most` away: one flood for many goals (decide.py: who of two gets to which weapon first). start: a point,

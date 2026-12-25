@@ -41,7 +41,20 @@ class Eyes:
     left_guns: list = field(default_factory=list)
     left_gone: dict = field(default_factory=dict)  # {gun: not there since}
     lost_gun: tuple | None = None
+    # (frame, [guns of ours], when): the one just taken is one of these or another by them (arsenal.py which_one)
+    took_one_of: tuple | None = None
+    # the one the last plan goes for: aim at him, whoever is closer (bot/stealth.py)
+    wanted: int | None = None
     floor_guns: set = field(default_factory=set)
+    # everything lying on the floor, junk too {(x, y, frame): since when} - the button takes the oldest in reach
+    # (bot/arsenal.py TAKE_REACH), the one just taken ((x, y, frame), when), what you put down (frame, when)
+    floor_all: dict = field(default_factory=dict)
+    just_took: tuple | None = None
+    # the frame of what you hold (None: nothing) - a swing's picture doesn't change it
+    held_item: int | None = None
+    put_down: tuple | None = None
+    # the weapon we go for already (bot/loadout.py)
+    going_for: tuple | None = None
     pressed_for: tuple | None = None
     # where you swapped a weapon for another one on this floor (see arsenal.py SWAPS_MOST)
     swaps: list = field(default_factory=list)
@@ -81,6 +94,8 @@ class Eyes:
     one_way: list = field(default_factory=list)
     came_in: bool = False
     locked: list = field(default_factory=list)
+    # the rooms inside the elevators, boxes (core/walls.py open_cabins)
+    cabins: list = field(default_factory=list)
     # the cards of the furniture outside the walls' layer (core/walls.py furniture_boxes) and the cells it takes
     furniture: list = field(default_factory=list)
     furniture_blocked: set = field(default_factory=set)
@@ -129,9 +144,14 @@ class Eyes:
     hand: int = 0
     gun: bool = False
     ammo: int | None = None
+    # when a gun went for one of its own kind: the hand doesn't show it (bot/arsenal.py swapped_same)
+    swapped_at: float = -math.inf
     # shots from the gun in hand since you took it (its ammo can't always be read - decide.py counts them off)
     fired_with: int = 0
-    shot_at: float = -math.inf  # when your gun fired last (they hear it)
+    shot_at: float = (
+        -math.inf
+    )  # when your gun fired last (they hear it), and where you stood
+    shot_from: tuple = (0, 0)
     # your card was gone for less than a pause (hmbot.py BLIP) before this frame - a shot does that
     blinked: bool = False
     you_seen_at: float = (
@@ -195,8 +215,29 @@ class Eyes:
     # {card: picture} each sitter's +0xA0 when first seen sitting, {card: since when} the ones showing another
     sat_with: dict = field(default_factory=dict)
     rising: dict = field(default_factory=dict)
-    # {card: his +0xA0 picture} of the shooters - which gun he holds (decide.py enemy_reach)
+    # {card: his +0xA0 picture} of everyone who stands - what he holds (decide.py enemy_reach, stealth.py carries)
     pictures: dict = field(default_factory=dict)
+    # {card: px/s} by the game's own number
+    speeds: dict = field(default_factory=dict)
+    # [(card, when it gets there)] of an automatic's rounds on their way, {card} of the ones who have ENOUGH coming
+    sent: list = field(default_factory=list)
+    dying: set = field(default_factory=set)
+    # {card: (right, down) px/s} by his last steps
+    going: dict = field(default_factory=dict)
+    # {card: which way he looks} (radians on the screen: 0 right, up to pi down) - only what's sure (core/facing.py),
+    # and {card: (x, y)} of the ones who never do a thing (addresses.json "harmless"), in `still` or not
+    looks: dict = field(default_factory=dict)
+    harmless: dict = field(default_factory=dict)
+    # {card} of the ones no noise brings, of the ones who see all round, of the ones who walk about any way they
+    # like (addresses.json "deaf", "all_round", "roams")
+    deaf: set = field(default_factory=set)
+    all_round: set = field(default_factory=set)
+    roams: set = field(default_factory=set)
+    # {card: (where he looks or None: not known, so far to each side of it, so far)} of the ones who don't know of you
+    # yet (bot/stealth.py) - the others look everywhere. And what each could see looking everywhere, all of them
+    views: dict = field(default_factory=dict)
+    around: dict = field(default_factory=dict)
+    in_line: set = field(default_factory=set)
     sight: dict = field(default_factory=dict)
     fire: set = field(default_factory=set)
     crossfire: set = field(default_factory=set)  # the cells two or more of them see
@@ -230,6 +271,9 @@ class Hands:
     hand_since: float = 0
     # the last throw press until it shows: (when, your hand, how long it was back at rest - None: not early)
     throw_press: tuple | None = None
+    # the button held on an automatic, it fires on and on (act.py SPRAY): still wanted at, its last shot at
+    spray_kept: float | None = None
+    spray_shot: float = 0
     # {hand at rest: s} this long after a swing that weapon's throw waits (a press sooner did nothing)
     throw_lock: dict = field(default_factory=dict)
     # the one not to shoot or swing at now: the weapon in hand doesn't hurt him (decide.py sets it - the boss)
@@ -269,6 +313,10 @@ class Hands:
     aimed: tuple | None = None
     aimed_since: float = 0
     bomb_shot_at: float = -math.inf
+    up_at: float = -math.inf  # up from him since then (bot/loadout.py UP_LOCK)
+    sat: bool = (
+        False  # you sat on one a moment ago, the clicks went on (hmbot.py pause)
+    )
     bomb_shots: dict = field(default_factory=dict)
 
 
@@ -282,6 +330,7 @@ class Legs:
     planned_at: float = -math.inf
     planned_for: tuple | None = None  # the goal then
     held: set = field(default_factory=set)  # WASD keys held now
+    steps: list = field(default_factory=list)  # [(when, where)] lately: your speed
     learned: dict = field(
         default_factory=dict
     )  # cell -> until when it's blocked (we bumped into it)
@@ -343,6 +392,7 @@ class Plan:
     steer: set | None = None
     aim: tuple | None = None
     cease: bool = False  # no shot now
+    up: bool = False  # sit on nobody now (bot/stealth.py: another one comes)
     # shoot along a wall too: he has you in his line, there's nowhere to go (act.py GRAZE)
     force: bool = False
     # what the arrow points at is TAKEN with the right button (the girl after the boss, decide.py)

@@ -15,6 +15,8 @@ TRUST_FILE = "trust.json"
 # floor name -> [[cx, cy], ...]: cells the bot bumped into twice on that floor (walk.py) - furniture the map
 # doesn't know (the logs: a sofa by a door, "cover" behind it - pushing into it while a gunman shot)
 SOLID_FILE = "solid.json"
+# {floor name: [[cx, cy], ...]} the bot walked through in the logs: never solid, whatever solid.json says
+WALKED_FILE = "walked.json"
 # floor name -> {"x1,y1,x2,y2": deaths}: wall lines a gunman shot the bot through (see.py) - at SEE_LEARN deaths
 # they stop hiding you from the gunmen (a counter, a window frame the map calls a wall)
 SEE_FILE = "seethrough.json"
@@ -25,6 +27,10 @@ BOSS_FILE = "bosses.json"
 # (see.py blasted). "floors": floor name -> their boxes, "pictures": their folders' pictures (any floor - the
 # same kind of door). Shot from afar they blow up the room without you (decide.py)
 BOMBS_FILE = "bombs.json"
+
+
+# the masks: where each one is in the list at a chapter's start, what it does, the one worn last (bot/masks.py)
+MASKS_FILE = "masks.json"
 
 
 def scene_id(walls):
@@ -78,7 +84,15 @@ def load_solid():
     if not os.path.exists(SOLID_FILE):
         return {}
     with open(SOLID_FILE) as f:
-        return json.load(f)
+        cells = json.load(f)
+    if os.path.exists(WALKED_FILE):
+        with open(WALKED_FILE) as f:
+            walked = json.load(f)
+        cells = {
+            floor: [cell for cell in spots if cell not in walked.get(floor, [])]
+            for floor, spots in cells.items()
+        }
+    return cells
 
 
 def save_solid(cells):
@@ -114,6 +128,29 @@ def load_bombs():
 def save_bombs(doors):
     with open(BOMBS_FILE, "w") as f:
         json.dump(doors, f, indent=4)
+
+
+def load_masks():
+    """What masks.json says - no masks when there's no such file."""
+    if not os.path.exists(MASKS_FILE):
+        return {"masks": {}}
+    with open(MASKS_FILE) as f:
+        return json.load(f)
+
+
+def save_masks(masks):
+    """masks.json again, a mask a line."""
+    lines = [
+        f"        {json.dumps(name)}: {json.dumps(mask)}"
+        for name, mask in masks["masks"].items()
+    ]
+    head = "".join(
+        f"    {json.dumps(key)}: {json.dumps(value)},\n"
+        for key, value in masks.items()
+        if key != "masks"
+    )
+    with open(MASKS_FILE, "w") as f:
+        f.write("{\n" + head + '    "masks": {\n' + ",\n".join(lines) + "\n    }\n}\n")
 
 
 def load_see():

@@ -40,6 +40,10 @@ only_shot = []
 no_punch = []
 # ...of the ones who never attack, and of the furniture outside the walls' layer (addresses.json too)
 harmless = []
+# ...of the ones no noise brings, and of the ones who see all round them, not only where they look
+deaf = []
+all_round = []
+roams = []
 furniture = []
 # weapon frame -> {"name": ..., "kind": ...}
 names = None
@@ -57,6 +61,8 @@ seethrough = None
 boss_floors = None
 # floor name -> the doors with a bomb wired to them (see.py learns them)
 bombs = None
+# the masks (masks.json) - read when they're needed (bot/masks.py)
+masks = None
 # the +0x10 kinds of the ways out that light up like the stairs (exits.json - core/stairs.py)
 exits = None
 # the red arrow: a little search every frame (core/arrow.py)
@@ -67,26 +73,7 @@ ammo_watch = None
 
 def load():
     """Attach to the game and read the files - once, at the start."""
-    global \
-        mem, \
-        mem_rw, \
-        rules, \
-        bosses, \
-        only_shot, \
-        no_punch, \
-        harmless, \
-        furniture, \
-        names, \
-        scenes, \
-        fake_doors, \
-        trust_full, \
-        solid, \
-        seethrough, \
-        boss_floors, \
-        bombs, \
-        exits, \
-        watch, \
-        ammo_watch
+    global mem, mem_rw, rules, bosses, only_shot, no_punch, harmless, deaf, all_round, roams, furniture, names, scenes, fake_doors, trust_full, solid, seethrough, boss_floors, bombs, exits, watch, ammo_watch
     mem, regions, _static_regions = attach()
     mem_rw = open_rw()
     rules = load_rules()
@@ -94,6 +81,9 @@ def load():
     only_shot = load_kind_rules("only_shot")
     no_punch = load_kind_rules("no_punch")
     harmless = load_kind_rules("harmless")
+    deaf = load_kind_rules("deaf")
+    all_round = load_kind_rules("all_round")
+    roams = load_kind_rules("roams")
     furniture = load_kind_rules("furniture")
     names = load_names()
     scenes = load_scenes()

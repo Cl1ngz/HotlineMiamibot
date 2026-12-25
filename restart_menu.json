@@ -1,0 +1,31 @@
+{
+ "open": "ESC",
+ "opens_in": 1.0,
+ "slides_for": 0.6,
+ "line": 3,
+ "moves": [
+  {
+   "up": "W",
+   "down": "S"
+  },
+  {
+   "up": "UP",
+   "down": "DOWN"
+  }
+ ],
+ "steps": [
+  "down",
+  "down"
+ ],
+ "confirm": [
+  "LMB",
+  "ENTER"
+ ],
+ "hold": 0.1,
+ "gap": 0.25,
+ "starts_in": 3.0,
+ "tries": 4,
+ "use_moves": 0,
+ "use_confirm": 0,
+ "worked": true
+}

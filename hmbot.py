@@ -3,6 +3,7 @@
 #
 #   python hmbot.py         run until Ctrl+C
 #   python hmbot.py 30      stop by itself after 30 seconds
+#   python hmbot.py --test 10   play every level 10 times and work out how often it's passed (bot/passing.py)
 #
 # every frame:   let_go -> see -> decide -> act -> walk -> wait_frame
 #   see()      reads the game into Eyes             (OSError = no player -> pause() instead)   bot/see.py
@@ -10,13 +11,14 @@
 #   act()      the buttons (Hands)                                                             bot/act.py
 #   walk()     the legs (Legs)                                                                 bot/walk.py
 # what lives between frames: bot/boxes.py. Set once at the start (game.mem, game.rules...): bot/game.py
+import argparse
 import faulthandler
 import math
 import signal
 import sys
 import time
 
-from bot import arsenal, game
+from bot import ahead, arsenal, game, idle, masks, passing, restart
 from bot.act import act, click, idle_tap, let_go, swing_done
 from bot.boxes import Eyes, Hands, Legs, Plan
 from bot.config import FPS
@@ -26,7 +28,9 @@ from bot.share import SHARE_EVERY, share, status
 from bot.walk import walk
 from core import lockon
 from core.enemies import find_aim
+from core.hands import aim as aimed
 from core.hands import (
+    KEY_R,
     KEY_SPACE,
     find_look,
     key_up,
@@ -47,6 +51,7 @@ def pause(err, eyes, hands, legs, now):
     """No player this frame. Sitting on an enemy -> keep hitting. Just shot -> let go, keep aiming. Anything else -> forget the floor and wait."""
     if now < hands.mounted_until:
         # sitting on him: we can't see you, but we know what's going on - keep hitting
+        hands.sat = True
         if hands.release_at is None and now >= hands.next_swing:
             click(hands, now)
         status("MOUNTED - hitting")
@@ -60,6 +65,8 @@ def pause(err, eyes, hands, legs, now):
         wait_frame(eyes, now)
         return
     else:
+        # dead? R (bot/restart.py)
+        dead = restart.tap(eyes, hands, now)
         # a new floor, the menu, the score screen, a title card: forget the old floor, read the new one at once
         lockon.reset()
         eyes.still = []
@@ -77,21 +84,34 @@ def pause(err, eyes, hands, legs, now):
         # (the legs' bumps stay: walk() forgets them on another floor - after a death here they're still true)
         eyes.next_scan = 0
         eyes.next_walls = 0
-        status(f"{err} (paused)")
-        # the score screen / a title card: tap through it
-        idle_tap(hands, now)
-        time.sleep(0.2)
+        status("DEAD - R" if dead else f"{err} (paused)")
+        # the score screen: tap through it (not a title card - bot/masks.py - and not while dead)
+        if dead or masks.title(now):
+            hands.idle_since = None
+        else:
+            idle_tap(hands, now)
+        time.sleep(0.03 if dead else 0.2)
     legs.held = hold(game.mem, game.mem_rw, set(), legs.held)
 
 
+def in_menu(eyes, legs, now):
+    """The test has the pause menu open (bot/passing.py): no walking keys, nothing kept of the floor."""
+    eyes.still, eyes.box_cards = [], []
+    eyes.stairs = eyes.car = eyes.arrow = None
+    legs.held = hold(game.mem, game.mem_rw, set(), legs.held)
+    status(passing.TEXT)
+    time.sleep(1 / FPS)
+
+
 def wait_frame(eyes, now):
-    """Wait for the next frame - and keep the crosshair on the target meanwhile."""
+    """Wait for the next frame - and keep the crosshair where act() put it meanwhile (not on the target's middle: past
+    the wall's edge at him, a bomb door, the corner he comes round)."""
     frame_end = now + 1 / FPS
-    aim = eyes.target is not None
+    aim = aimed["at"] >= now
     while time.monotonic() < frame_end:
         if aim:
             try:
-                look_at(game.mem, game.mem_rw, eyes.spots[eyes.target])
+                look_at(game.mem, game.mem_rw, aimed["xy"])
             except OSError:
                 # can't write right now - stop for this frame, the next one tries again
                 aim = False
@@ -100,11 +120,32 @@ def wait_frame(eyes, now):
 
 # --- start ---
 
+parser = argparse.ArgumentParser(description="plays Hotline Miami by itself")
+parser.add_argument(
+    "seconds", type=float, nargs="?", help="stop after this long (default: Ctrl+C)"
+)
+parser.add_argument(
+    "--test",
+    type=int,
+    nargs="?",
+    const=10,
+    default=0,
+    metavar="N",
+    help="play every level N times (10) and work out how often it's passed",
+)
+parser.add_argument(
+    "--menu",
+    action="store_true",
+    help="only start the level again by the pause menu, once - does it work?",
+)
+args = parser.parse_args(sys.argv[1:])
 game.load()
+passing.start(args.test, args.menu)
+print(ahead.hello())
 # stuck? in another terminal:  kill -USR1 $(pgrep -f hmbot.py)   -> where it is right now goes to stuck.txt
 stuck_file = open("stuck.txt", "w")
 faulthandler.register(signal.SIGUSR1, file=stuck_file)
-stop_at = time.monotonic() + float(sys.argv[1]) if len(sys.argv) > 1 else math.inf
+stop_at = time.monotonic() + (args.seconds or math.inf)
 
 eyes, hands, legs = Eyes(), Hands(), Legs()
 slowest = 0  # the slowest loop in ms, printed at the end
@@ -115,22 +156,58 @@ try:
     while time.monotonic() < stop_at:
         now = time.monotonic()
         let_go(hands, now)
+        restart.release(now)
         try:
             see(eyes, now)
             seen = time.monotonic()
+            if passing.menu is not None and passing.holds(eyes, "", now):
+                wait_frame(eyes, now)
+                continue
         except OSError as err:
-            pause(err, eyes, hands, legs, now)
+            if passing.held_hidden(eyes, now):
+                in_menu(eyes, legs, now)
+                err = passing.TEXT
+            else:
+                passing.hidden(eyes, hands, now)
+                pause(err, eyes, hands, legs, now)
             if now >= next_share:
                 share(Plan(text=f"{err} (paused)"), eyes, legs)
                 next_share = now + SHARE_EVERY
             continue  # skip the rest of the frame (only the loop can, see() can't)
+        try:
+            choosing = masks.step(eyes, hands, legs, now)
+        except OSError:
+            choosing = (
+                None  # (a key didn't reach the game - the next frame tries again)
+            )
+        if choosing is not None:
+            # a chapter's start: which mask (nothing else to do there)
+            status(choosing)
+            if now >= next_share:
+                share(Plan(text=choosing), eyes, legs)
+                next_share = now + SHARE_EVERY
+            wait_frame(eyes, now)
+            continue
         if not eyes.gun:
             hands.dry_presses = 0
         elif eyes.ammo is None and hands.dry_presses >= DRY_PRESSES:
             # no number for this gun, but presses fire nothing (no fire picture): it's empty
             eyes.ammo = 0
-        plan = decide(eyes, hands, now)
+        # (standing for nothing, stepping to and fro? bot/idle.py)
+        plan = idle.steady(decide(eyes, hands, now), eyes, now)
+        plan = idle.go_on(plan, eyes, hands, legs, now)
         decided = time.monotonic()
+        passing.look(eyes, plan.text, now)
+        if passing.holds(eyes, plan.text, now):
+            # the test starts the level again: hands and legs off
+            legs.held = hold(game.mem, game.mem_rw, set(), legs.held)
+            plan = Plan(text=passing.TEXT)
+            status(plan.text)
+            if now >= next_share:
+                share(plan, eyes, legs)
+                next_share = now + SHARE_EVERY
+            wait_frame(eyes, now)
+            continue
         try:
             act(plan, eyes, hands, now)
             walk(plan, eyes, legs, now)
@@ -159,8 +236,10 @@ except KeyboardInterrupt:
 finally:
     # let go of everything, or a key stays held in the game after the bot stops
     print("\nbye!")
+    passing.stop(time.monotonic())
     release_left(game.mem, game.mem_rw)
     release_right(game.mem, game.mem_rw)
     key_up(game.mem, game.mem_rw, KEY_SPACE)
+    key_up(game.mem, game.mem_rw, KEY_R)
     hold(game.mem, game.mem_rw, set(), legs.held)
     print(f"slowest loop: {slowest:.1f} ms")
