@@ -11,6 +11,7 @@ from core.enemies import (
     find_me_card,
     load_boss_rules,
     load_kind_rules,
+    load_notices,
     load_rules,
 )
 from core.hands import find_button, find_look
@@ -23,9 +24,11 @@ from core.scenes import (
     load_scenes,
     load_see,
     load_solid,
+    load_stairs,
+    load_turns,
     load_trust,
 )
-from core.stairs import load_exits
+from core.stairs import load_exits, load_outs
 from core.weapons import load_names
 
 # at the start wait this long for the crosshair (find_look picks the look chain by it)
@@ -38,6 +41,10 @@ bosses = None  # the rules of them that are bosses (addresses.json "boss")
 # the rules of the ones only a shot kills, and of the ones fists don't hurt (core/enemies.py load_kind_rules)
 only_shot = []
 no_punch = []
+# ...of the ones one shot doesn't stop: they bleed, come on and fall a moment later (addresses.json "fat")
+fat = []
+# {the kind of one who's calm (+0x10): one look of his at you, and he sees you - so likely} (addresses.json "notices")
+notices = {}
 # ...of the ones who never attack, and of the furniture outside the walls' layer (addresses.json too)
 harmless = []
 # ...of the ones no noise brings, and of the ones who see all round them, not only where they look
@@ -65,6 +72,12 @@ bombs = None
 masks = None
 # the +0x10 kinds of the ways out that light up like the stairs (exits.json - core/stairs.py)
 exits = None
+# floor name -> where a done level with no car is left on foot (exits.json "out")
+outs = {}
+# floor name -> {"x,y" of its stairs: the floor they lead to} (bot/ways.py learns them)
+stairs_to = {}
+# floor name -> where the ones on their rounds turned there (bot/patrol.py learns them)
+turns = {}
 # the red arrow: a little search every frame (core/arrow.py)
 watch = None
 # where your ammo is, learned while playing when the chains don't read (core/ammo_watch.py)
@@ -73,13 +86,15 @@ ammo_watch = None
 
 def load():
     """Attach to the game and read the files - once, at the start."""
-    global mem, mem_rw, rules, bosses, only_shot, no_punch, harmless, deaf, all_round, roams, furniture, names, scenes, fake_doors, trust_full, solid, seethrough, boss_floors, bombs, exits, watch, ammo_watch
+    global mem, mem_rw, rules, bosses, only_shot, no_punch, fat, notices, harmless, deaf, all_round, roams, furniture, names, scenes, fake_doors, trust_full, solid, seethrough, boss_floors, bombs, exits, outs, stairs_to, turns, watch, ammo_watch
     mem, regions, _static_regions = attach()
     mem_rw = open_rw()
     rules = load_rules()
     bosses = load_boss_rules()
     only_shot = load_kind_rules("only_shot")
     no_punch = load_kind_rules("no_punch")
+    fat = load_kind_rules("fat")
+    notices = load_notices()
     harmless = load_kind_rules("harmless")
     deaf = load_kind_rules("deaf")
     all_round = load_kind_rules("all_round")
@@ -94,6 +109,9 @@ def load():
     boss_floors = load_bosses()
     bombs = load_bombs()
     exits = load_exits()
+    outs = load_outs()
+    stairs_to = load_stairs()
+    turns = load_turns()
     watch = ArrowWatch(mem, regions)
     ammo_watch = AmmoWatch(mem)
     if not rules:

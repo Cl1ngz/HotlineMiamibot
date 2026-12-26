@@ -3,6 +3,9 @@
         "148ce075": [
             1,
             6
+        ],
+        "ba6996df": [
+            2
         ]
     },
     "next": {
@@ -21,7 +24,70 @@
         "6b57a586": "85bb2afc",
         "ff125b52": "f3c8d683",
         "52e93740": "13abd2c5",
-        "b749c20b": "b97a44e0",
-        "b97a44e0": "b749c20b"
+        "b749c20b": "71fc1a08",
+        "b97a44e0": "f8e9a024",
+        "71fc1a08": "b749c20b",
+        "f8e9a024": "b97a44e0"
+    },
+    "spots": {
+        "ba6996df": [
+            [
+                193,
+                419
+            ]
+        ]
+    },
+    "fights": {
+        "the Biker": {
+            "pictures": {
+                "talks": [
+                    "0x181"
+                ],
+                "walks": [
+                    "0x16f"
+                ],
+                "winds_up": [
+                    "0x16e"
+                ],
+                "leaps": [
+                    "0x177"
+                ],
+                "throws": [
+                    "0x178"
+                ],
+                "stuck": [
+                    "0x179"
+                ]
+            },
+            "weapons": [
+                2
+            ],
+            "room": {
+                "ba6996df": [
+                    136,
+                    71,
+                    512,
+                    448
+                ]
+            },
+            "order": [
+                "leap",
+                "leap",
+                "throw"
+            ],
+            "pauses": [
+                3.04,
+                2.7,
+                4.35
+            ],
+            "winds_up_for": 0.27,
+            "leaps_for": 0.36,
+            "leap_speed": 240,
+            "throws_after": 0.05,
+            "throw_speed": 800,
+            "stands_for": 0.53,
+            "stuck_for": 2.2,
+            "empty_for": 7.0
+        }
     }
 }

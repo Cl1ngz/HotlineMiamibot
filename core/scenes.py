@@ -23,6 +23,11 @@ SEE_FILE = "seethrough.json"
 # "weapons": boss floor -> the kinds (weapon frames) that knocked him down there, "next": floor -> the floor its
 # stairs lead to - so the floor before a boss's brings one up (decide.py)
 BOSS_FILE = "bosses.json"
+# {floor name: {"x,y" of its stairs: the floor they lead to}} (bot/ways.py learns them)
+STAIRS_FILE = "stairs.json"
+# {floor name: [[x, y, way in, way out, times, a dog?], ...]} where the ones on their rounds turned, ways 0 right 1 down
+# 2 left 3 up (bot/patrol.py learns them; the first ones: all the logs up to Dec 25)
+TURNS_FILE = "turns.json"
 # the doors with a bomb wired to them: opening one blows up the room and you with it - the bot saw them blown away
 # (see.py blasted). "floors": floor name -> their boxes, "pictures": their folders' pictures (any floor - the
 # same kind of door). Shot from afar they blow up the room without you (decide.py)
@@ -112,6 +117,38 @@ def load_bosses():
 def save_bosses(floors):
     with open(BOSS_FILE, "w") as f:
         json.dump(floors, f, indent=4)
+
+
+def load_stairs():
+    """{floor name: {"x,y": floor name}} of the stairs gone by so far - empty when none yet."""
+    if not os.path.exists(STAIRS_FILE):
+        return {}
+    with open(STAIRS_FILE) as f:
+        return json.load(f)
+
+
+def save_stairs(stairs):
+    with open(STAIRS_FILE, "w") as f:
+        json.dump(stairs, f, indent=4)
+
+
+def load_turns():
+    """{floor name: [[x, y, way in, way out, times, a dog?], ...]} - empty when none yet."""
+    if not os.path.exists(TURNS_FILE):
+        return {}
+    with open(TURNS_FILE) as f:
+        return json.load(f)
+
+
+def save_turns(turns):
+    """A floor a line."""
+    lines = [
+        f"  {json.dumps(floor)}: {json.dumps(spots)}"
+        for floor, spots in sorted(turns.items())
+        if spots
+    ]
+    with open(TURNS_FILE, "w") as f:
+        f.write("{\n" + ",\n".join(lines) + "\n}\n")
 
 
 def load_bombs():

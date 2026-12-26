@@ -43,6 +43,7 @@ WALK_MOST = 40
 # the gun you left lands this long after it left the hand (thrown ~1 s) - a new gun of its kind by then = it
 LANDS_IN = 2.0
 GONE_BY = 0.35  # the floor's list has lost the gun you took by then
+JUST_CAME = 0.3  # so long after you came to a floor your hand shows what you came with
 SWAP_SHOWS = 1.0  # the gun pressed for is gone from the floor this soon after the press
 # one of the map not on the floor this long, you this close to its spot: someone took it
 GONE_FOR = 1.0
@@ -66,6 +67,7 @@ FROM_THE_START = 1.0  # seen this soon after you came: it has lain there from th
 TOOK_FOR = 0.6
 PRESS_SHOWS = 0.3  # what the button took shows in your hand by then (0.16-0.21 s)
 STILL_SPOT = 1.0  # a weapon that lies still keeps its spot to the pixel
+THE_SAME = 0.05  # ...the game's own number of it doesn't change at all: another number, another weapon
 # you can take a weapon from a cell this many steps from its own at most, with nothing between
 TAKE_CELLS = 2
 
@@ -98,8 +100,28 @@ def worth(frame, shots, foes):
 
 
 def gun_left(eyes, frame, shots, now):
-    """This gun just left your hand - thrown, swapped, dropped by an execution: update() finds where it lands."""
+    """This gun just left your hand - thrown, swapped, dropped by an execution: where does it land? (The hand shows it 0.2 s
+    late: on the last look at the floor it may lie there. Or update() finds it.)"""
     eyes.lost_gun = (frame, now, shots)
+    landed(eyes, eyes.floor_guns, ())
+
+
+def landed(eyes, guns, before):
+    """Which of these guns on the floor is the one that left your hand - goes on the map with its shots. before: the ones
+    there a look ago."""
+    frame, when, shots = eyes.lost_gun
+    # (new on the floor - or a look ago already: the empty gun lay there by then, "new", and was taken again and again)
+    found = [
+        spot
+        for spot in guns
+        if spot[2] == frame
+        and (before and spot not in before or born(eyes, spot) > when - PRESS_SHOWS)
+        and lying(eyes, *spot) is None
+    ]
+    if found:
+        x, y, _ = min(found, key=lambda spot: math.dist(spot[:2], eyes.you))
+        eyes.left_guns.append((x, y, frame, shots))
+        eyes.lost_gun = None
 
 
 def forget_taken(eyes, guns, now):
@@ -401,9 +423,10 @@ def changed(eyes, old, new, shots, now):
     # (no swap for one of its own kind then - swapped_same() took the new shotgun for one we put down, and forgot that
     # the M16 it was swapped for is empty: back for it later)
     eyes.pressed_for = None
+    just_came = now - eyes.arrived_at < JUST_CAME
     if new is not None:
-        in_hand(eyes, new, taken(eyes, new, now))
-    if old is not None:
+        in_hand(eyes, new, had_then(eyes, new) if just_came else taken(eyes, new, now))
+    if old is not None and not just_came:
         gun_left(eyes, old, shots, now)
 
 
@@ -423,7 +446,7 @@ def in_pile(eyes, xy):
     return any(GRAB_SAME < math.dist(xy, w[:2]) < PILE for w in lying)
 
 
-def swapped_same(eyes, guns, now):
+def swapped_same(eyes, floor, guns, now):
     """A gun swapped for one of its own kind: your hand looks the same - but the one pressed for is gone from the
     floor (act.py pressed_for). The old one's shots go to the map, the new one's count from its own."""
     if eyes.pressed_for is None or not eyes.gun:
@@ -432,13 +455,20 @@ def swapped_same(eyes, guns, now):
     if now - when > SWAP_SHOWS or frame != gun_frame(eyes.hand, game.names):
         eyes.pressed_for = None
         return
-    if any(g[2] == frame and math.dist(g[:2], (x, y)) < STILL_SPOT for g in guns):
-        return  # still there: not yet, or the press took nothing (yours falls right by it, not on its very spot)
+    if any(g[2] == frame and math.dist(g[:2], (x, y)) < THE_SAME for g in floor):
+        return  # still there: not yet, or the press took nothing
     eyes.pressed_for = None
     eyes.swapped_at = now  # (decide.py: its dry clicks don't count for this one)
     eyes.put_down = (frame, when)
     ours = lying(eyes, x, y, frame)
-    gun_left(eyes, frame, shots_left(eyes), now)
+    here = (round(x), round(y), frame)
+    if here in guns:
+        # (you stood right on it: yours lies there now, to the pixel - a full one was the empty one, swapped back and forth)
+        if ours is not None:
+            eyes.left_guns.remove(ours)
+        eyes.left_guns.append((*here, shots_left(eyes)))
+    else:
+        gun_left(eyes, frame, shots_left(eyes), now)
     in_hand(eyes, frame, ours[3] if ours else None)
 
 
@@ -446,6 +476,21 @@ def in_hand(eyes, frame, shots):
     """This gun is in your hand now, with this many shots (None: not known - counted as full, see shots_left)."""
     eyes.ammo = None
     eyes.fired_with = 0 if shots is None else max(magazine(frame) - shots, 0)
+
+
+def came_with(eyes):
+    """You've just come to a floor: the gun you came up with has the shots it had below, not a new magazine (the logs: an
+    M16 with 7 counted as 24, five deaths) - and dead, you start with it again."""
+    floor, gun = eyes.had
+    if floor and floor != eyes.scene:
+        eyes.came_with[eyes.scene] = gun
+    in_hand(eyes, None, had_then(eyes, gun_frame(eyes.hand, game.names)))
+
+
+def had_then(eyes, frame):
+    """The shots of the gun you came to this floor with - None: another gun, or not known."""
+    gun = eyes.came_with.get(eyes.scene)
+    return gun[1] if gun and gun[0] == frame else None
 
 
 def shots_left(eyes):
@@ -467,7 +512,8 @@ def update(eyes, floor, now, seen_now):
         for x, y, frame in floor
         if game.names.get(frame, {}).get("kind") == "gun"
     }
-    swapped_same(eyes, guns, now)
+    swapped_same(eyes, floor, guns, now)
+    eyes.floor_raw = {rounded(spot): spot[:2] for spot in floor}
     which_one(eyes, guns, now)
     track(eyes, floor, now)
     if eyes.just_took is not None:
@@ -476,12 +522,7 @@ def update(eyes, floor, now, seen_now):
     if eyes.lost_gun is not None and now - eyes.lost_gun[1] > LANDS_IN:
         eyes.lost_gun = None
     if eyes.lost_gun is not None:
-        frame_lost, _, shots = eyes.lost_gun
-        landed = [spot for spot in guns - eyes.floor_guns if spot[2] == frame_lost]
-        if landed:
-            x, y, _ = min(landed, key=lambda spot: math.dist(spot[:2], eyes.you))
-            eyes.left_guns.append((x, y, frame_lost, shots))
-            eyes.lost_gun = None
+        landed(eyes, guns, eyes.floor_guns)
     if seen_now:
         eyes.floor_guns = guns
         forget_taken(eyes, guns, now)

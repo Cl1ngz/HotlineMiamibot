@@ -608,8 +608,11 @@ last_guns = None  # the bot's map of the weapons last told (without what they're
 last_corner = None  # the corner the bot steps out from, last told
 CORNER_MOVED = 6  # another one: its spot moved this far
 FACING_AGAIN = 15.0  # s
+last_thinks = (0, None)  # ms a plan, how many tries: the last told
 last_facing = ["", -math.inf]  # what the bot says of its reading the looks, when
 last_try = ""  # how the bot's last try of a floor ended (bot/passing.py)
+# the last error in the bot's code told, how many there were then
+last_error = (None, 0)
 last_note = ""  # how the bot's search for the ammo went last (core/ammo_watch.py)
 last_marks = []  # the bot's marked kinds of weapon last told (a boss's floor)
 last_crossed = []  # the doors the bot thinks stand open last told
@@ -988,6 +991,16 @@ try:
                     + f", a gunman at {told[2][0]},{told[2][1]}"
                 )
                 last_corner = told
+        ms, tries, cores = bot.get("thinks") or (0, last_thinks[1], 0)
+        if tries != last_thinks[1] or ms > 1.5 * last_thinks[0]:
+            # (the look-ahead: a plan that comes late is an old one)
+            last_thinks = (ms, tries)
+            events.append(f"bot thinks: {ms} ms a plan, tries {tries}, {cores} cores")
+        error, many = bot.get("error") or (None, 0)
+        if error is not None and (error != last_error[0] or many >= 2 * last_error[1]):
+            # (the bot's own code went wrong there: bot/oops.py - again and again: told each time there are twice as many)
+            last_error = (error, many)
+            events.append(f"bot ERROR no. {many}: {error}")
         told_try = (bot.get("passing") or {}).get("last")
         if told_try and told_try != last_try:
             last_try = told_try

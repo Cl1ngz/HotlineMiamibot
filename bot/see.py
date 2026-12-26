@@ -12,7 +12,7 @@ from core.memory import X_OFF, Y_OFF, read_double, read_kind, table_cards, where
 from core.path import CELL, HALF, area_of, blocked_cells, cell_of, middle, walk_steps
 from core.scenes import line_key, save_bombs, save_doors, save_see, scene_id
 from core.shelf import Shelf
-from core.stairs import find_car, find_stairs, stairs_cards
+from core.stairs import find_car, lit_stairs, stairs_cards
 from core.walls import (
     DOOR_ANGLE,
     GLASS_THIN,
@@ -51,8 +51,8 @@ from core.weapons import (
     read_ammo,
 )
 
-from . import arsenal, game
-from .act import AUTO_GAP, BULLET, READY, gun_gap
+from . import arsenal, game, ways
+from .act import AUTO_GAP, BULLET, MUZZLE, READY, gun_gap
 from .config import CAR_WAIT, EMPTY_HANDS, FINISH_NEAR, REACH
 from .share import share_map
 
@@ -97,6 +97,7 @@ ARRIVAL_NEAR = 64
 # DOOR_OPEN_FOR after the last push - then it's swung shut again (the game leaves its box where the shut door is,
 # the bot can't see it swing). Standing by it doesn't open it (a Gun 7 guy stands by his door all level)
 DOOR_TOUCH = 8
+CLOSED = 8  # degrees: a plank turned less than this from shut is shut
 DOOR_OPEN_FOR = 2.0
 # ...but one someone WENT THROUGH stays open till the floor starts again: it swings open and rests there (the video,
 # level 4: two men went through a door at 8 s, at 30 s it stood open at 40 degrees - the bot took it for shut,
@@ -190,6 +191,7 @@ START_NEAR = 6
 RESTART_GONE = 1.0
 RESTART_MOVE = 30
 STARTS_KEPT = 20  # the spots you came in at, the last this many
+WALL_MARKS = 12  # this many walls are looked at every frame: still there? (other_floor)
 JUMP_WALLS = 0.5  # ...then the walls are read again this much later
 # the arrow isn't found in some frames (the logs: to the arrow, to the stairs, to the arrow... every second):
 # keep where it pointed this long
@@ -391,6 +393,7 @@ def blasted(eyes, walls, pics, now):
         game.bombs["floors"].setdefault(eyes.scene, []).extend(new)
         game.bombs["pictures"] = sorted(set(game.bombs["pictures"]) | pictures)
         save_bombs(game.bombs)
+    eyes.blast_at = now
     print(f"\nBOOM: {sorted(map(rounded, took))} blown away, floor {eyes.scene}")
     return True
 
@@ -519,6 +522,7 @@ def update_doors(eyes, now, shelf):
                 eyes.door_angles[box]
             ):
                 eyes.leaves[box], eyes.door_angles[box] = leaf, angle
+    eyes.closed = [box for box in eyes.leaves if turned(eyes.door_angles[box]) < CLOSED]
     walking = [eyes.you] if eyes.you_moved else []
     walking += [
         xy
@@ -624,6 +628,26 @@ def turned(angle):
     return min(angle, 360 - angle)
 
 
+def wall_marks(shelf, cards):
+    """{card: where it lies} of WALL_MARKS wall cards from all over the floor."""
+    walls = [card for card in cards if kind_or_none(shelf, card) == WALL]
+    return where(shelf, walls[:: max(1, len(walls) // WALL_MARKS)])
+
+
+def kind_or_none(shelf, card):
+    try:
+        return read_kind(shelf, card, 0, 0x14)
+    except OSError:
+        return None
+
+
+def other_floor(shelf, eyes):
+    """Are most of the walls we marked gone (their cards are something else now)? The stairs took us up or down."""
+    still = where(shelf, eyes.wall_marks)
+    gone = sum(still.get(card) != xy for card, xy in eyes.wall_marks.items())
+    return gone * 2 > len(eyes.wall_marks)
+
+
 def see(eyes, now):
     """Read everything the bot needs from the game into eyes.
     Raises OSError when there's no player: the menu, a new floor, or you sit on an enemy.
@@ -632,6 +656,11 @@ def see(eyes, now):
     shelf = Shelf(game.mem)
     # how long each part took (ms) - printed when see() is slow, to know which part it was
     took, clock = {}, time.perf_counter()
+    if other_floor(shelf, eyes):
+        # its men show at once, its walls only came with the next scan: for 0.13 s the bot saw them through the last
+        # floor's walls, shot at one behind a wall and woke two (the logs, level 3 - dead 0.8 s after the stairs)
+        eyes.next_scan = eyes.next_walls = 0
+        eyes.wall_cards = -1
     # enemies from the whole shelf: every SCAN_EVERY, and EVERY frame for a moment after someone dropped out
     if now >= eyes.next_scan or now < eyes.rescan_until:
         wide = now >= wide_at["enemies"]
@@ -673,6 +702,7 @@ def see(eyes, now):
                 took["wall search"] = time.perf_counter() - search
             # every wall and sofa once, as (xy, box) - a new floor name = you just came
             walls = real_walls(shelf, records, eyes.box_cards)
+            eyes.wall_marks = wall_marks(shelf, eyes.box_cards)
             scene = scene_id(walls)
             doors = door_boxes(shelf, eyes.box_cards)
             pics = plank_pictures(shelf, eyes.box_cards)
@@ -770,6 +800,7 @@ def see(eyes, now):
                 + bomb_boxes
                 + eyes.locked
             )
+            eyes.stops = [box for box in boxes if box not in bomb_boxes] + eyes.bombs
             # + the cells the bot bumped into twice here, any run (solid.json): furniture the map doesn't know.
             # Not one in a doorway: a door that didn't open then taught it - one that never opens is a fake door
             # (the logs, level 5: (38, 21) in the door to the exit's room - the way went round into a counter,
@@ -849,18 +880,18 @@ def see(eyes, now):
             far_stairs["cards"] = stairs_cards(shelf, wide_seen["cards"], game.exits)
         # stairs lit right after you came, right next to you = the ones you came by; when they go off and
         # light up again, the floor is done (and the other ways out - core/stairs.py EXITS_FILE)
-        stairs = find_stairs(shelf, records, game.exits)
-        if stairs is None and not eyes.still:
-            stairs = find_stairs(shelf, far_stairs["cards"], game.exits)
-        if (
-            stairs is not None
-            and now - eyes.arrived_at < ARRIVAL_TIME
-            and math.dist(eyes.you, stairs) < ARRIVAL_NEAR
-        ):
-            eyes.came_by = stairs
-        if stairs is None:
+        lit = lit_stairs(shelf, records, game.exits)
+        if not eyes.still:
+            lit += [
+                xy
+                for xy in lit_stairs(shelf, far_stairs["cards"], game.exits)
+                if xy not in lit
+            ]
+        by_you = [xy for xy in lit if math.dist(eyes.you, xy) < ARRIVAL_NEAR]
+        if by_you and now - eyes.arrived_at < ARRIVAL_TIME:
+            eyes.came_by = min(by_you, key=lambda xy: math.dist(eyes.you, xy))
+        if not lit:
             eyes.came_by = None
-        eyes.stairs = stairs
         # every way out, lit or not, the floor clear: back on a floor its way up works unlit (the logs, level 5:
         # back from upstairs, the way to the car over the way up - upstairs again, no GO! on it)
         eyes.exits = []
@@ -873,6 +904,10 @@ def see(eyes, now):
             except OSError:
                 continue
             eyes.exits.append(xy)
+        # up or down, when there are two (bot/ways.py)
+        eyes.stairs = ways.pick(eyes, lit, now)
+        if eyes.stairs is not None and len(eyes.exits) > 1:
+            eyes.came_by = None
         car = find_car(shelf, records, wide_seen["cards"] if wide else shelf.cards)
         # one past the usual shelf stays known between the WIDE looks (pause() forgets it)
         if car is not None or wide or eyes.still:
@@ -914,13 +949,10 @@ def see(eyes, now):
         others = [xy for xy in eyes.starts if math.dist(xy, you) >= START_NEAR]
         eyes.starts = others[-STARTS_KEPT + 1 :] + [you]
         if again:
-            # the floor from its start again: the gun in hand is a new one (its ammo unknown = loaded - not the
-            # last one's, carried up the stairs it stays)
             eyes.restarted_at = now
-            eyes.ammo = None
-            eyes.fired_with = 0
         # the floor from its start again (after a death): our guns lie elsewhere, the doors are shut, the
         # weapons new (the arrows over them too)
+        arsenal.came_with(eyes)
         arsenal.forget(eyes)
         forget_ammo()
         eyes.came_in, eyes.locked = False, []
@@ -943,6 +975,7 @@ def see(eyes, now):
         # level 4: the boss's floor starts 5 from where the last one's stairs were - its start never kept, two
         # restarts there not seen: the last try's arrows over the new weapons marked a pipe as one for him)
         eyes.start_due = False
+        arsenal.came_with(eyes)
         others = [xy for xy in eyes.starts if math.dist(xy, you) >= START_NEAR]
         eyes.starts = others[-STARTS_KEPT + 1 :] + [you]
     eyes.you_moved = math.dist(you, eyes.you) > STEP
@@ -1016,6 +1049,7 @@ def see(eyes, now):
             # shot too - it only makes it sooner). Worth less than any melee weapon now (the logs: an M16 with
             # "0/24" on screen carried as loaded, guns and bats lying about)
             eyes.ammo = 0
+    eyes.had = (eyes.scene, new_gun and (new_gun, arsenal.shots_left(eyes)))
     # still = enemies RIGHT NOW (a body drops out at once); someone dropped out -> rescan the shelf for a moment
     alive = [card for card in eyes.enemies if is_enemy(shelf, card, game.rules)]
     still = harmless_last(alive, shelf)
@@ -1042,6 +1076,8 @@ def see(eyes, now):
         card
         for card, many in coming.items()
         if many >= (ENOUGH_GUNMAN if card in eyes.gunmen else ENOUGH)
+        # (the fat man takes them all)
+        and card not in eyes.fat
     }
     danger = {
         card: xy
@@ -1084,10 +1120,18 @@ def see(eyes, now):
         for card, xy in where(shelf, alive).items()
         if any(matches(shelf, card, *rule) for rule in game.harmless)
     }
-    eyes.deaf, eyes.all_round, eyes.roams = (
+    for card in eyes.harmless:
+        # (a gun by his picture, but he never uses it: no peeking round corners at him, no waiting for him to come - the
+        # last one left, 60 s of it)
+        eyes.shooters.pop(card, None)
+    eyes.deaf, eyes.all_round, eyes.roams, eyes.fat = (
         {card for card in eyes.hidden if any(matches(shelf, card, *r) for r in rules)}
-        for rules in (game.deaf, game.all_round, game.roams)
+        for rules in (game.deaf, game.all_round, game.roams, game.fat)
     )
+    kinds = {card: read_kind(shelf, card, 0, 0x10) for card in eyes.hidden}
+    eyes.notices = {
+        card: game.notices[kind] for card, kind in kinds.items() if kind in game.notices
+    }
     # the ones only a shot kills, the ones fists don't hurt (core/enemies.py load_kind_rules), and since when each
     # knocked down one lies (see RUSH_IN)
     eyes.only_shot = {
@@ -1158,6 +1202,15 @@ def see(eyes, now):
     skip = set() if loaded else set(eyes.only_shot)
     if loaded and set(eyes.threats) - eyes.dying:
         skip |= eyes.dying
+    if loaded:
+        # too close for a bullet (act.py MUZZLE), somebody else isn't: him
+        under = {
+            card
+            for card, xy in eyes.threats.items()
+            if math.dist(xy, eyes.you) <= MUZZLE
+        }
+        if set(eyes.threats) - skip - under:
+            skip |= under
     near = {
         card: xy
         for card, xy in eyes.threats.items()
@@ -1227,10 +1280,18 @@ def see(eyes, now):
         first = {
             card: xy
             for card, xy in near.items()
-            if not loaded
-            and math.dist(xy, eyes.you) < min(MELEE_FIRST, wanted_far)
-            and (eyes.coming.get(card, 0.0) > 0 or math.dist(xy, eyes.you) < REACH)
+            if math.dist(xy, eyes.you) < min(MELEE_FIRST, wanted_far)
+            and (
+                loaded
+                or eyes.coming.get(card, 0.0) > 0
+                or math.dist(xy, eyes.you) < REACH
+            )
         }
+        if loaded and wanted_far == math.inf:
+            # (on his way to sit on one, a shell ready - and a pipe guy came from 47 away, nobody shot at him: the logs)
+            first = first or {
+                card: xy for card, xy in gunmen.items() if card not in eyes.views
+            }
         pick = first or {eyes.wanted: eyes.spots[eyes.wanted]}
     eyes.target = lockon.choose_target(pick, eyes.you)
     eyes.target_kind = (
@@ -1346,13 +1407,16 @@ def see(eyes, now):
     # known, the bot ran from him with nothing)
     boss_here = eyes.boss_floor == eyes.scene
     fight = eyes.target is not None and (not boss_here or eyes.target in eyes.spots)
+    # (bare hands: the arrow shows what hurts him - only in the memory it was found in before)
+    unarmed = boss_here and eyes.hand in EMPTY_HANDS
+    fight = fight and not unarmed
     if fight or (not boss_here and (eyes.still or eyes.car is not None)):
         arrow = None
     else:
         # a frame that read the enemies, the items or the walls already searches no new memory
         busy = any(part != "sight" for part in took)
         hurry = eyes.stairs is None and eyes.car is None and not eyes.still
-        pieces = 0 if busy else ARROW_HURRY if hurry else 1
+        pieces = 0 if busy or unarmed else ARROW_HURRY if hurry else 1
         arrow = game.watch.update(now, pieces)
     if arrow is not None:
         eyes.arrow, eyes.arrow_seen_at = arrow, now

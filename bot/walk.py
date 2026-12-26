@@ -9,7 +9,7 @@ from core.walls import box_far, by_door_end, can_see, crosses_box, door_at, touc
 
 from . import arsenal, game
 from .act import USE_LOOK, USE_REACH
-from .config import MOVED_A_BIT
+from .config import GRAB_STUCK, MOVED_A_BIT
 
 STAIRS_SIZE = (
     16  # walk around lit stairs that aren't the goal (stepping on them = another floor)
@@ -201,7 +201,9 @@ def walk(plan, eyes, legs, now):
     if plan.grab is not None and goal == plan.grab:
         goal = arsenal.stand(eyes, goal)
         if goal != plan.grab:
-            close_enough = min(close_enough, BESIDE)
+            # (near enough for the press all the same: a rifle 33 from there, the bot stood 4 short of it - 37 is too far)
+            room = GRAB_STUCK - math.dist(goal, plan.grab)
+            close_enough = min(close_enough, BESIDE, max(BESIDE / 2, room))
     keys = set()
     if (
         now - eyes.arrived_at < ARRIVAL_STILL
@@ -506,11 +508,14 @@ def walk(plan, eyes, legs, now):
         legs.straight_from, legs.straight_since = you, now
         print(f"\nBUMPED going straight at {goal} - taking the way round")
         grab_bumped(plan, eyes, legs)
-    # by a weapon for GRAB_TRY and it's still lying there (pushing at it, bumping round it, pressing too far)
+    # by a weapon for GRAB_TRY and it's still lying there (pushing at it, bumping round it, pressing too far) - or where
+    # it's taken from, and that's further (the log of Dec 25: 35 s there, 37 from a rifle between two chairs)
+    there = goal is not None and math.dist(goal, you) <= close_enough
     if (
         plan.grab is None
         or plan.grab != legs.grab_at
         or math.dist(plan.grab, you) > STRAIGHT
+        and not there
     ):
         legs.grab_at, legs.grab_since = plan.grab, now
     elif now - legs.grab_since > GRAB_TRY:

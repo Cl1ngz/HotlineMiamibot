@@ -19,7 +19,7 @@ from core.tries import STUCK_FOR, Look, Man, Tries
 from core.weapons import gun_frame, held_rank, pictures
 from tools.moments import code_sum, version
 
-from . import game
+from . import game, ways
 from .config import EMPTY_HANDS
 from .menu import Restart
 
@@ -48,6 +48,7 @@ off = False  # the menu doesn't work here: the tries count as they come
 hands_off = False
 esc_at = -math.inf  # when ESC was down last
 car_since = -1.0
+again_at = -math.inf  # when the menu started the level again last (bot/masks.py)
 next_r = r_up_at = None
 r_left = R_MOST
 weapon_names = {}  # {hand picture: name}
@@ -157,6 +158,7 @@ def look(eyes, text, now):
     lit = eyes.car is not None or (
         eyes.stairs is not None and eyes.stairs != eyes.came_by and not men
     )
+    lit = lit or ways.way_out(eyes) is not None
     tries.look(
         now, Look(eyes.scene, eyes.you, men, weapon(eyes.hand), text, lit, eyes.car)
     )
@@ -260,7 +262,7 @@ def held_hidden(eyes, now):
 
 def step(eyes, now, there):
     """One frame of the menu. False: it's done, the bot plays on."""
-    global menu, off, hands_off
+    global menu, off, hands_off, again_at
     if menu.step(now, eyes, there):
         return True
     menu.let_go()
@@ -268,6 +270,7 @@ def step(eyes, now, there):
         say("THE MENU WORKS" if menu.result == "again" else "THE MENU DOESN'T WORK")
         raise SystemExit
     if menu.result == "again":
+        again_at = now
         tries.fresh(now)
     else:
         off, hands_off = True, menu.result == "lost"

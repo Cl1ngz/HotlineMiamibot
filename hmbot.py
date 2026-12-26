@@ -18,7 +18,7 @@ import signal
 import sys
 import time
 
-from bot import ahead, arsenal, game, idle, masks, passing, restart
+from bot import ahead, arsenal, game, idle, masks, oops, passing, restart, stealth
 from bot.act import act, click, idle_tap, let_go, swing_done
 from bot.boxes import Eyes, Hands, Legs, Plan
 from bot.config import FPS
@@ -118,6 +118,28 @@ def wait_frame(eyes, now):
         time.sleep(0.002)  # don't burn the CPU while waiting
 
 
+def broken(err, eyes, hands, legs=None):
+    """An error in our own code (bot/oops.py): tell it, let go of the buttons (and with legs: of the walking keys) and go
+    on. The same all the time: the other rules' turn, at last it stops the bot."""
+    now = time.monotonic()
+    if oops.note(err, now):
+        stealth.state.turn_till = now + oops.TURN
+    hands.release_at = hands.right_up_at = hands.space_up_at = None
+    hands.rest_hand = hands.spray_kept = None
+    try:
+        release_left(game.mem, game.mem_rw)
+        release_right(game.mem, game.mem_rw)
+        key_up(game.mem, game.mem_rw, KEY_SPACE)
+        if legs is not None:
+            legs.held = hold(game.mem, game.mem_rw, set(), legs.held)
+            share(Plan(text=f"ERROR: {err}"), eyes, legs)
+    except Exception:
+        # (no game any more, or what's wrong is in what we tell: the next frame sees)
+        pass
+    if legs is not None:
+        time.sleep(1 / FPS)
+
+
 # --- start ---
 
 parser = argparse.ArgumentParser(description="plays Hotline Miami by itself")
@@ -150,9 +172,11 @@ stop_at = time.monotonic() + (args.seconds or math.inf)
 eyes, hands, legs = Eyes(), Hands(), Legs()
 slowest = 0  # the slowest loop in ms, printed at the end
 next_share = 0  # when to tell the radar again
-try:
-    game.get_ready()
-    start_aiming(game.mem, game.mem_rw)
+
+
+def play():
+    """The loop, a frame at a time, till stop_at."""
+    global slowest, next_share
     while time.monotonic() < stop_at:
         now = time.monotonic()
         let_go(hands, now)
@@ -209,7 +233,12 @@ try:
             wait_frame(eyes, now)
             continue
         try:
-            act(plan, eyes, hands, now)
+            try:
+                act(plan, eyes, hands, now)
+            except OSError:
+                raise
+            except Exception as err:
+                broken(err, eyes, hands)  # (the legs go on: away from what it was)
             walk(plan, eyes, legs, now)
         except OSError as err:
             # a write didn't reach the game: the look chain may lead somewhere else now - pick it again
@@ -231,6 +260,17 @@ try:
                 f" the rest {(time.monotonic() - decided) * 1000:.1f})"
             )
         wait_frame(eyes, now)
+
+
+try:
+    game.get_ready()
+    start_aiming(game.mem, game.mem_rw)
+    while True:
+        try:
+            play()
+            break
+        except Exception as err:
+            broken(err, eyes, hands, legs)
 except KeyboardInterrupt:
     pass
 finally:

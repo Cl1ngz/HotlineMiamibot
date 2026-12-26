@@ -5,7 +5,7 @@
 # Why (the logs and videos of Dec 23 and 24): the level runs on under that screen, you're there, it only holds you. The bot
 # took it for a floor: held W - one press is one mask up - was on a black one, "unavailable", where a click does nothing:
 # 10, 18 and 31 s at the start of level 5.
-# How it's known: you just came, bare hands, enemies about, and neither D nor A moves you a bit (522 arrivals in the
+# How it's known: you just came, bare hands, enemies about (or it's a level's start), and neither D nor A moves you a bit (522 arrivals in the
 # logs: 80 such ones, all of them that screen; in all the others you moved at once). D and A don't move the list, W and S
 # do - so till it's known none of those is held.
 import math
@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from core.hands import KEY_A, KEY_D, KEY_S, KEY_W
 from core.scenes import load_masks, save_masks
 
-from . import act, game, restart, walk
+from . import act, game, passing, restart, walk
 from .config import MASK
 
 GONE = 0.35  # s without you: more than a shot or a slow frame - you may have come somewhere
@@ -52,9 +52,6 @@ class State:
     came: tuple | None = None  # ...(since when, where you stand): does it hold you?
     script: object = None  # what choose() does now
     now: float = 0.0
-    ours: bool = (
-        False  # we put it on ourselves since the start of the bot: the list opens on that one, surely
-    )
     wearing: str | None = None  # the mask the list is at (None: not known)
     text: str = ""
 
@@ -75,12 +72,15 @@ def step(eyes, hands, legs, now):
         state.script = state.came = None
         if now - state.at > BLACK:
             state.fought = False
-        # (not after an execution, nor our own R)
+        # (not after an execution, nor our own R - but the test's menu started the level after it, 1.2 s later: then it's there)
         again = now - restart.state.pressed_at < OUR_R
-        state.due = -math.inf if hands.sat or again else now + DUE
+        by_menu = passing.again_at > restart.state.pressed_at
+        by_menu = by_menu and now - passing.again_at < OUR_R
+        skip = (hands.sat or again) and not by_menu
+        state.due = -math.inf if skip else now + DUE
     state.at = state.now = now
     state.fought = state.fought or bool(eyes.still)
-    if now < state.due and eyes.still and eyes.hand == BARE:
+    if now < state.due and eyes.hand == BARE and (eyes.still or starts_here(eyes)):
         # (nor with a weapon: you start a chapter with nothing)
         state.due, state.came = -math.inf, (now, eyes.you)
     if state.came is None:
@@ -110,6 +110,13 @@ def step(eyes, hands, legs, now):
     return state.text
 
 
+def starts_here(eyes):
+    """Do you stand where a level starts (level_map.json)? Level 2's first floor has nobody on it: the bot walked off with S -
+    one mask down - and clicked: Rasmus, 9 times of 9."""
+    levels = passing.levels
+    return levels is not None and levels.begins(eyes.scene, eyes.you)
+
+
 def hold(legs, keys):
     """Hold these walking keys (walk.hold: tests put their own there)."""
     legs.held = walk.hold(game.mem, game.mem_rw, keys, legs.held)
@@ -125,7 +132,6 @@ def load_known():
 def finish(known):
     """A mask is on: which one? (state.wearing: the one we were at) - the list opens on it next time."""
     name = state.wearing
-    state.ours = name is not None
     print(f"\nTHE MASKS: {name or 'some mask'} is on")
     if name is not None and known.get("worn") != name:
         known["worn"] = name
@@ -155,16 +161,6 @@ def click(hands, long):
     yield from wait(long)
 
 
-def names_at(known, place):
-    return next((n for n, m in known["masks"].items() if m["place"] == place), None)
-
-
-def black(known, place):
-    """Is it surely a black one?"""
-    name = names_at(known, place)
-    return name is not None and not known["masks"][name].get("open", True)
-
-
 def choose(known, eyes, hands):
     """The keys to hold, a set a frame."""
     if not MASK:
@@ -172,42 +168,26 @@ def choose(known, eyes, hands):
         yield from wait(LEAVE)
         return
     masks = known["masks"]
-    start = at = masks.get(known.get("worn"), {"place": 0})["place"]
     wanted = [n for n in MASK if n in masks and masks[n].get("open", True)]
-    sure = state.ours
+    # where the list opens: on Richard, always ("opens" - the log of Dec 25: 53 choices). It was thought to open on the one worn
+    # last: Earl once, the next time a click at once - Richard, 33 of the 53. Should it do that some day: the second guess
+    opens = [known.get("opens", "Richard"), known.get("worn")]
+    guesses = list(dict.fromkeys(masks[n]["place"] for n in opens if n in masks)) or [0]
+    at = 0  # so many down from where it opened
     for name in wanted:
-        state.text = f"THE MASKS: to {name}"
-        place = masks[name]["place"]
-        if not sure and (place or start):
-            # does the list open where we think? A click on a black one on the way does nothing: yes. A mask goes on:
-            # no - somebody played with another one meanwhile (some mask, the next choice starts from there)
-            way = 1 if place > at else -1
-            stops = [p for p in range(at + way, place, way) if black(known, p)]
-            if at == place:
-                stops = [p for p in (at + 1, at - 1) if black(known, p)]
-            if stops:
-                yield from go(stops[0] - at)
-                at, state.wearing = stops[0], guess_wrong(known, start, stops[0])
-                yield from click(hands, TOLD)
-                sure = True
-        yield from go(place - at)
-        at, state.wearing = place, name
-        yield from click(hands, ON_WAIT)
-        sure = False
-    # none of them: back to the one it opened on - that one can be put on, you wore it
+        state.text, state.wearing = f"THE MASKS: to {name}", name
+        for start in guesses:
+            to = masks[name]["place"] - start
+            yield from go(to - at)
+            at = to
+            yield from click(hands, ON_WAIT)
+    # none of them: back to the one it opened on - that one can be put on
     state.text = "THE MASKS: back to the first one"
-    yield from go(start - at)
-    state.wearing = names_at(known, start)
+    yield from go(-at)
+    state.wearing = opens[0]
     yield from click(hands, ON_WAIT)
     state.text, state.wearing = "THE MASKS: any of them", None
     till = state.now + LAST_TRY
     while state.now < till:
         yield from go(1)
         yield from click(hands, TOLD)
-
-
-def guess_wrong(known, start, stop):
-    """The mask that's on when a click on this black one put one on: the list had opened on Richard, most likely (you played
-    by hand, or anew) - where are we then? None: no idea."""
-    name = names_at(known, stop - start) if start else None
-    return name if name and known["masks"][name].get("open", True) else None

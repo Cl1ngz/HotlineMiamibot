@@ -13,15 +13,22 @@ from ctypes import POINTER, Structure, c_float, c_int32, c_uint8, c_uint32
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FLAGS = "-O3 -march=native -ffast-math -shared -fPIC"
+FLAGS = "-O3 -march=native -ffast-math -pthread -shared -fPIC"
 
 GUN, BLADE, DOG, SITTER, WAITER, NOBODY = range(6)
-CALM, HUNTS, CHARGES, DOWN = range(4)
+CALM, HUNTS, CHARGES, DOWN, DEAD, RISES = range(6)
 BARE, KNIFE, LOADED, EMPTY = range(4)
 GO, HIT, TAKE, SIT, THROW = range(5)
-STAYS, HIDES, QUIET = 0, 1, 2
+STAYS, HIDES, QUIET, CALLS = 0, 1, 2, 4
 # {plans left, tries each, % of the horizon} of each round: all of them a little, the best ones more
-ROUNDS = ((900, 3, 100), (40, 12, 100), (8, 60, 100))
+# ...a slow computer, the usual, a fast one (bot/ahead.py picks by how long it took): of the plan that 3000 tries say is the
+# best it's 0.027, 0.016, 0.006, 0.003 worse (in deaths)
+ROUNDS = (
+    ((900, 2, 60), (60, 8, 100), (10, 30, 100)),
+    ((900, 3, 100), (40, 12, 100), (8, 60, 100)),
+    ((900, 2, 60), (300, 4, 100), (100, 12, 100), (30, 40, 100), (8, 150, 100)),
+    ((900, 6, 60), (300, 12, 100), (80, 50, 100), (20, 200, 100)),
+)
 
 
 class Man(Structure):
@@ -52,6 +59,14 @@ class Man(Structure):
         ("roams", c_int32),
         ("rolled", c_float),
         ("turns", c_float),
+        ("fat", c_int32),
+        ("rounds", c_int32),
+        ("first", c_float),
+        ("last", c_float),
+        ("hurt", c_float),
+        ("each", c_float),
+        ("comes", c_float),
+        ("notices", c_float),
     ]
 
 
@@ -100,6 +115,8 @@ class World(Structure):
         ("second_worth", c_float),
         ("seed", c_uint32),
         ("key", c_uint32),
+        ("floor", c_uint32),
+        ("threads", c_int32),
     ]
 
 
@@ -122,7 +139,7 @@ class Plan(Structure):
     ]
 
 
-SPOT, SPOTS = 1 / 15, 21  # (as in core/ahead.c)
+SPOT, SPOTS, RULES = 1 / 15, 21, 82  # (as in core/ahead.c)
 
 
 def build():
@@ -160,17 +177,17 @@ def load():
             continue
         try:
             lib = ctypes.CDLL(path)
-            sizes = [lib.ahead_size(i) for i in range(4)]
+            sizes = [lib.ahead_size(i) for i in range(5)]
         except (OSError, AttributeError):
             continue
-        if sizes == [ctypes.sizeof(one) for one in (World, Man, Plan, Bullet)]:
+        ours = [ctypes.sizeof(one) for one in (World, Man, Plan, Bullet)]
+        if sizes == [*ours, RULES]:
             return lib
     return None
 
 
 lib = load()
 READY = lib is not None
-_rounds = (c_int32 * 9)(*[n for one in ROUNDS for n in one])
 
 
 def floats(table):
@@ -188,12 +205,18 @@ def cells(world, near=60, middle=130, far=260, most=300):
     return out[:count]
 
 
-def choose(world, plans):
+def choose(world, plans, rounds):
     """(the number of the best of these (a C array of Plan), where it has you every SPOT s) - each one's value, risk and
     kills are filled in."""
     out = np.empty((SPOTS, 2), dtype=np.float32)
+    flat = [n for one in rounds for n in one]
     best = lib.ahead_choose(
-        ctypes.byref(world), plans, len(plans), _rounds, len(ROUNDS), floats(out)
+        ctypes.byref(world),
+        plans,
+        len(plans),
+        (c_int32 * len(flat))(*flat),
+        len(rounds),
+        floats(out),
     )
     return best, [(float(x), float(y)) for x, y in out]
 

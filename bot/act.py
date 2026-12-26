@@ -14,6 +14,7 @@ from core.hands import (
     release_right,
 )
 from core.path import cell_of
+from core.walls import box_far, can_see, crosses_box
 from core.weapons import (
     gun_frame,
     gun_range,
@@ -50,7 +51,7 @@ READY = {
     0x16C: 0.35,  # the briefcase (one swing 0.27 s)
     0x39: 0.13,  # M16 (a click = one bullet)
     0xB1: 0.13,  # Uzi (as the M16 - its fire picture shows as short)
-    0x40: 0.40,  # Shotgun
+    0x40: 0.46,  # Shotgun (the logs: six presses 0.36-0.44 s after the last shell fired nothing)
     0x64: 0.20,  # Double Barrel
     0x14A: 0.20,  # Double Barrel too (its other hand picture, fires 0x150 / 0x151)
 }
@@ -108,6 +109,11 @@ SHOWN_GAP = (
 # nothing teaches the bot more: that weapon then waits that long + THROW_STEP
 THROW_SHOWS = 0.25
 THROW_STEP = 0.05
+# your bullets are born this far in front of you: one closer isn't hit (the logs: 94 rounds of an M16 from under 20 px
+# killed 2) - no round, no pump for him, away from him (bot/ahead.py counts with it too)
+MUZZLE = 20
+# s from the press till the bullet's there: one who comes is that much closer
+SHOWS = 0.05
 # a shotgun kills sure only this close (the logs: 21 of 27 shots under 45 killed, about half further)
 SURE_SHOT = 45
 # a gun of few shells (its magazine SETTLE_AMMO at most - a Double Barrel): the next shot at the same one waits
@@ -128,11 +134,16 @@ GRAZE_STEP = 2
 GRAZE_WAIT = 0.25
 GRAZE_NEAR = 40
 GRAZE_RUSH = 60
+RUSH_SHOT = 130
 # a bomb door (decide.py bomb_plan): aimed at for BOMB_AIM, then a shot - the next one BOMB_AGAIN later at the
 # soonest, the walls read again BOMB_SEEN after it (the doors gone = it blew up - see.py blasted)
 BOMB_AIM = 0.1
 BOMB_AGAIN = 1.0
 BOMB_SEEN = 0.3
+# a shell at somebody that flies on into a bomb door this close: not now - the blast got you at 59 px (the log of Dec 23: at one
+# in the doorway's direction, dead 0.1 s later), at 113 from its middle it didn't
+BLAST = 100
+SHELL_FLIES, SHELL_WIDE = 600, 6
 # the game executes on the PRESS of SPACE, not while held - so short taps, often (the enemy can be
 # finished ~0.4 s after he falls, a tap comes within EXEC_EVERY)
 EXEC_TAP = 0.05
@@ -275,6 +286,11 @@ def gun_gap(eyes):
     )
 
 
+def pumps(eyes):
+    """A gun that takes its time between two shots, its hand picture back before that's over?"""
+    return eyes.gun and gun_gap(eyes) > AUTO_GAP
+
+
 def reach_of(eyes):
     """How close the target must be for a press: a gun with ammo shoots far, an empty gun never (it only
     clicks - plan.throw throws it), a melee weapon within REACH (a bit more when he runs at you - not while
@@ -288,9 +304,10 @@ def reach_of(eyes):
             # to get him within reach, an M16 into a hall of five - shot both times). Pellets spread: SHELL_FAR
             reach = max(reach, SHELL_FAR if reach < GUN_RANGE else SEES)
         if reach < GUN_RANGE and eyes.target not in eyes.shooters:
-            # a shotgun at one without a gun: only up close - he can't hurt you from afar, a miss costs a
-            # shell and the pump (the logs: 4 misses at a walking bat guy 76-85 away, he came during the pump)
-            reach = min(reach, SURE_SHOT)
+            # a shotgun at one without a gun: not from afar - he can't hurt you from there, a miss costs a shell and the
+            # pump. One who runs at you: from where there's time for a second shell (the logs: a shell from 45-110 px
+            # kills half of them, one from 27-45 no more than that)
+            reach = min(reach, RUSH_SHOT if eyes.closing > GRAZE_RUSH else SURE_SHOT)
         return reach
     return REACH + max(0.0, eyes.nearing) * SWING_LEAD
 
@@ -381,7 +398,7 @@ def settling(hands, eyes, far, now):
         or now - hands.hit_at >= SHOT_SETTLE
     ):
         return False
-    full = game.names[gun_frame(eyes.hand, game.names)].get("ammo")
+    full = game.names.get(gun_frame(eyes.hand, game.names), {}).get("ammo")
     return (
         full is not None
         and full <= SETTLE_AMMO
@@ -439,6 +456,30 @@ def let_go(hands, now):
     if hands.right_up_at is not None and now >= hands.right_up_at:
         release_right(game.mem, game.mem_rw)
         hands.right_up_at = None
+
+
+def sets_off(eyes, aim):
+    """Would a shell shot at aim fly into a bomb door so close that the blast gets you (see BLAST)?"""
+    if not eyes.bombs or gun_range(eyes.hand, game.names, math.inf) == math.inf:
+        return False
+    you, far = eyes.you, max(1.0, math.dist(aim, eyes.you))
+    on = SHELL_FLIES / far
+    end = (you[0] + (aim[0] - you[0]) * on, you[1] + (aim[1] - you[1]) * on)
+    for box in eyes.bombs:
+        wide = (
+            box[0] - SHELL_WIDE,
+            box[1] - SHELL_WIDE,
+            box[2] + SHELL_WIDE,
+            box[3] + SHELL_WIDE,
+        )
+        middle = ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+        if (
+            box_far(you, box) < BLAST
+            and crosses_box(you, end, wide)
+            and can_see(you, middle, eyes.lines)
+        ):
+            return True
+    return False
 
 
 def shoot_bomb(plan, eyes, hands, now):
@@ -502,9 +543,10 @@ def act(plan, eyes, hands, now):
             and now >= hands.next_swing
             and (
                 now >= hands.ready_at
-                or eyes.hand == hands.at_rest
+                or (eyes.hand == hands.at_rest and not pumps(eyes))
                 or hands.spray_kept is not None
             )
+            and (not eyes.gun or far - max(0.0, eyes.closing) * SHOWS > MUZZLE)
             # a sitter getting up: not him - the standing one he turns into (see.py RISE_MOST)
             and not eyes.getting_up
             # nor the one the weapon in hand doesn't hurt (decide.py: the boss)
@@ -522,6 +564,7 @@ def act(plan, eyes, hands, now):
                 )
             )
             and not plan.cease
+            and not (eyes.gun and sets_off(eyes, aim))
             and (plan.force or not held_for_graze(hands, eyes, aim, now))
             and not settling(hands, eyes, far, now)
         ):
@@ -552,9 +595,8 @@ def act(plan, eyes, hands, now):
             EMPTY_REGRAB if eyes.hand in EMPTY_HANDS else GRAB_COOLDOWN
         )
         # (what it takes, not what we want: the oldest in reach)
-        first = arsenal.takes(
-            eyes, eyes.you, max(arsenal.TAKE_REACH, math.dist(plan.grab, eyes.you))
-        )
+        far = math.dist(plan.grab, eyes.you) + GRAB_SAME
+        first = arsenal.takes(eyes, eyes.you, max(arsenal.TAKE_REACH, far))
         at = plan.grab if first is None else first.xy
         rank = next(
             (w[2] for w in eyes.weapons if math.dist(w[:2], at) < GRAB_SAME), None
@@ -564,7 +606,10 @@ def act(plan, eyes, hands, now):
             None if eyes.hand in EMPTY_HANDS else (plan.grab, eyes.hand)
         )
         # (a gun for one of its own kind: the hand won't show the swap - bot/arsenal.py swapped_same)
-        eyes.pressed_for = None if first is None else (*first.xy, first.frame, now)
+        raw = None if first is None else eyes.floor_raw.get((*first.xy, first.frame))
+        eyes.pressed_for = (
+            None if first is None else (*(raw or first.xy), first.frame, now)
+        )
     # the swap came and you're off the old weapon (it lies where you pressed): a throw now throws, no need to
     # wait out GRAB_COOLDOWN (the logs: a golf club for the M16, the throw at a shotgun guy 69 away held up,
     # thrown at 52 - shot)
@@ -622,7 +667,14 @@ def act(plan, eyes, hands, now):
             and hands.right_up_at is None
             and now >= hands.next_swing
         ):
-            if plan.take or (eyes.hand in EMPTY_HANDS and hands.use_taps >= USE_LEFT):
+            # (to be taken, USE_LEFT right clicks took nothing: the left one, and so on by turns - what lies there after
+            # level 8's boss nobody has seen yet)
+            by_right = hands.use_taps // USE_LEFT % 2 == 0
+            if (plan.take and by_right) or (
+                not plan.take
+                and eyes.hand in EMPTY_HANDS
+                and hands.use_taps >= USE_LEFT
+            ):
                 # LMB did nothing USE_LEFT times: maybe it's to be TAKEN (the shop) - the right button. Or the
                 # plan says so (the girl after the boss: the right button lifts her, a gun in hand or not)
                 press_right(game.mem, game.mem_rw)

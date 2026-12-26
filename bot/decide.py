@@ -17,8 +17,19 @@ from core.scenes import save_bosses
 from core.walls import box_far, can_see, crosses_box, pane_lines
 from core.weapons import gun_frame, gun_range, held_rank, pictures
 
-from . import ahead, arsenal, breach, clearing, game, loadout, peek, stealth
-from .act import AUTO_GAP, gun_gap, reach_of
+from . import (
+    ahead,
+    arsenal,
+    bossfight,
+    breach,
+    clearing,
+    game,
+    loadout,
+    peek,
+    stealth,
+    ways,
+)
+from .act import AUTO_GAP, BOMB_AGAIN, DOOR_SWING, MUZZLE, gun_gap, reach_of
 from .arsenal import shots_left
 from .boxes import Plan
 from .config import (
@@ -309,6 +320,12 @@ BOMB_STEPS = 60
 BOMB_LOOK = 0.5
 BOMB_MARGIN = 8
 BOMB_SHOTS = 3
+# ...everybody left behind it (stealth.py cut_off): now, with bot/ahead.py on too - it knows nothing of bombs, it stood
+# there for good (the log of Dec 25: 430 s, 3 lives). No spread gun in hand: for one that lies about, BOMB_FETCH steps
+# away at most - none there: with the rifle all the same. The wall by it still burns for BLAST_OVER (you walked in 1.1 s
+# after it, alive)
+BOMB_FETCH = 200
+BLAST_OVER = 0.8
 
 # the gunman we wait for by his corner, and since when we stand there (inf = not there yet) - kept between
 # frames, like lockon.target
@@ -361,6 +378,9 @@ grab_try = None
 marked_frames = {}
 # {(floor, frame): since when that kind lies under a fresh arrow, on end} - see MARK_SURE
 mark_since = {}
+# the arrival (eyes.arrived_at) since when a weapon we know lay under an arrow on a boss's floor: then what you take by
+# the arrow may be another one lying there
+arrow_over_card = -math.inf
 # the floor of the last frame, the kind held last (at rest or firing), the boss's card seen close the last frame
 # - see PROVE_WITHIN
 last_scene = None
@@ -372,6 +392,12 @@ useless = set()
 far_seen = {}
 # the spot to shoot a bomb door from: when it was looked for, the spot, the door (see BOMB_LOOK)
 bomb_spot = {"at": -math.inf, "spot": None, "door": None}
+# is everybody left behind the bomb doors: when that was looked at, yes or no
+bomb_turn = {"at": -math.inf, "yes": False}
+# who we aim at, the last shot, since when nothing went off, the other spot to shoot him from (other_spot). The simulator: 30 s
+# with a full rifle 11 px from one who only sits there, 31 px from him with a door between
+aimed = {"card": None, "shot": 0.0, "since": 0.0, "spot": None}
+NO_SHOT, SPOT_FAR, SPOT_STEPS = 3.0, (40, 160), 30
 # {(floor, cell): when} the weapons given up under a gunman's eyes (see SHUN_FOR)
 shunned = {}
 # the weapon the last ARMING / TO A GUN walk went for: a gunman saw you on the way, it lies in his sight - given
@@ -409,6 +435,41 @@ def back_off_point(you, threats, blocked, lines):
     return best
 
 
+def other_spot(eyes, hands, xy, now):
+    """He stands there in sight, a loaded gun in hand and nothing goes off for NO_SHOT s: the closest spot to walk to, not
+    here, with a free line to him from SPOT_FAR px. None: we shoot, or there's none."""
+    you = eyes.you
+    if aimed["card"] != eyes.target or aimed["shot"] != eyes.shot_at:
+        aimed.update(card=eyes.target, shot=eyes.shot_at, since=now, spot=None)
+    if now - aimed["since"] < NO_SHOT or eyes.gunmen:
+        return None
+    spot = aimed["spot"]
+    if spot is None or math.dist(spot, you) < 2 * CLEAR_STEP:
+        if spot is not None:
+            # (there: the time for a shot again)
+            aimed.update(since=now, spot=None)
+            return None
+        steps = steps_map(you, eyes.blocked | eyes.learned, SPOT_STEPS, eyes.area)
+        spots = [
+            (many, middle(cell))
+            for cell, many in steps.items()
+            if SPOT_FAR[0] < math.dist(middle(cell), xy) < SPOT_FAR[1]
+            and math.dist(middle(cell), you) > SPOT_FAR[0]
+        ]
+        aimed["spot"] = next(
+            (
+                spot
+                for _, spot in sorted(spots)
+                if can_see(spot, xy, eyes.lines)
+                and not any(crosses_box(spot, xy, box) for box in eyes.doors)
+            ),
+            None,
+        )
+        if aimed["spot"] is None:
+            aimed["since"] = now
+    return aimed["spot"]
+
+
 def race(lying, mine, his):
     """(the weapon to go for, your lead in steps there) of these lying ones - mine, his: steps_map from you and
     from the boss. One you get to RACE_LEAD steps before him: the closest such one. None: the one you're the
@@ -442,6 +503,16 @@ def weapons_for_him(eyes, marks, fresh):
             )
         ]
     return spots
+
+
+def keep_spot(floors, scene, arrows, you):
+    """The arrow you took his weapon from: remembered - after a restart he's in sight at once, no arrow is looked for
+    then (bosses.json "spots")."""
+    x, y = min(arrows, key=lambda xy: math.dist(xy, you))
+    spots = floors.setdefault("spots", {}).setdefault(scene, [])
+    if not any(math.dist((x, y), spot) < MARKED_NEAR for spot in spots):
+        spots.append([round(x), round(y)])
+        save_bosses(floors)
 
 
 def boss_needs(scene):
@@ -859,8 +930,9 @@ def shoots_door(eyes, xy, box, reach, side, margin):
         return False
     if any(box_far(xy, door) < BOMB_SAFE + margin for door in eyes.bombs):
         return False
+    # (not this door itself: it's among the doors as it stood shut, the plank ajar has another box)
     return can_see(xy, mid, eyes.lines) and not any(
-        crosses_box(xy, mid, door) for door in eyes.doors if door != box
+        crosses_box(xy, mid, door) for door in eyes.doors if box_far(mid, door) > 2
     )
 
 
@@ -909,17 +981,57 @@ def bomb_plan(eyes, hands, you, now):
     )
 
 
+def bomb_first(eyes, hands, you, now):
+    """Nobody after you and everybody left behind the bomb doors: a gun for them, then the shot (see BOMB_FETCH) - or
+    None."""
+    if any(
+        man.after is not None and not man.waits for man in stealth.state.men.values()
+    ):
+        return None
+    if now - eyes.blast_at < BLAST_OVER:
+        return Plan(stand=True, text="THE BOMB WENT OFF - a moment")
+    if not eyes.bombs:
+        return None
+    if now - bomb_turn["at"] > BOMB_LOOK:
+        bomb_turn.update(at=now, yes=stealth.cut_off(eyes, you))
+    if not bomb_turn["yes"]:
+        return None
+    loaded = eyes.gun and eyes.ammo != 0 and shots_left(eyes) != 0
+    if now - hands.bomb_shot_at < BOMB_AGAIN and not (loaded and spread(eyes)):
+        # (the shell's on its way: not to a gun by that door now)
+        return Plan(stand=True, text="SHOT AT THE BOMB DOOR - waiting for it")
+    if not loaded or not spread(eyes):
+        guns = [
+            (x, y)
+            for x, y, frame in eyes.floor_weapons
+            if game.names.get(frame, {}).get("range")
+        ]
+        steps = arsenal.reachable(eyes, guns, BOMB_FETCH)
+        if steps:
+            gun = min(steps, key=steps.get)
+            return Plan(
+                grab=gun,
+                goal=arsenal.stand(eyes, gun),
+                close_enough=arsenal.grab_stop(eyes, gun),
+                text=f"TO A GUN FOR THE BOMB DOOR {math.dist(gun, you):3.0f} away",
+            )
+    return bomb_plan(eyes, hands, you, now) if loaded else None
+
+
 def decide(eyes, hands, now):
     """What we want this frame -> a Plan. Looks at eyes (and hands: when the weapon is ready), never at the game.
     The first that fits wins: a weapon (empty hands) or the level goal (floor clear), the enemy you see,
     an enemy behind a wall, the red arrow, the car, the stairs, a shown spot."""
     global hold_until, meeting, meeting_since, last_goals, last_hand, last_restart
     global stepped_on, stepped_at, grab_try, door_dodge, lure_card, lure_at
-    global last_scene, last_held, boss_card_was
+    global last_scene, last_held, boss_card_was, arrow_over_card
     you = eyes.you
     hands.spare = None
     floors = game.boss_floors
     note_floors(eyes)
+    ways.watch(eyes, now)
+    if eyes.shot_at == now and eyes.target in eyes.fat and eyes.gun:
+        ahead.bleed(eyes, eyes.target, math.dist(eyes.spots[eyes.target], you), now)
     # (not an empty floor - the black screen between two: the stairs don't lead there. The logs: level 4's
     # "next" saved as it, the boss's floor 0.6 s after it forgotten - no weapon brought up for him)
     if eyes.scene != last_scene and eyes.lines:
@@ -964,7 +1076,9 @@ def decide(eyes, hands, now):
         # an M16 clicked empty, the restart's full one taken for empty - swapped for a bat)
         hands.dry_presses = 0
     if eyes.restarted_at != last_restart:
-        # the doors are shut again, everyone's back
+        # the doors are shut again, everyone's back (the bomb doors too: three of them shot in three tries, and the
+        # fourth was left)
+        hands.bomb_shots = {}
         breach.reset()
         clearing.reset()
         peek.reset()
@@ -1109,7 +1223,25 @@ def decide(eyes, hands, now):
         # marked (the logs: a pipe 40 from the arrow over a shotgun taken for marked too - the bot walked to the
         # pipe, the boss came)
         under_now = set()
-        for xy in eyes.arrows or ([eyes.arrow] if eyes.arrow is not None else []):
+        lit_arrows = eyes.arrows or ([eyes.arrow] if eyes.arrow is not None else [])
+        if (
+            held_now is not None
+            and took_weapons
+            and took_weapons[-1][2] == now
+            and arrow_over_card != eyes.arrived_at
+            and any(math.dist(xy, you) < MARKED_NEAR for xy in lit_arrows)
+        ):
+            # taken from under the arrow, and no weapon we know lay there (level 8's bag of golf clubs: no card of its
+            # own - the logs: the club in hand, "nothing that hurts him"): that's the kind
+            marks.add(held_now)
+            keep_spot(floors, eyes.scene, lit_arrows, you)
+        elif any(
+            math.dist(w[:2], xy) < MARKED_NEAR
+            for w in eyes.floor_weapons
+            for xy in lit_arrows
+        ):
+            arrow_over_card = eyes.arrived_at
+        for xy in lit_arrows:
             if any(
                 floor == eyes.scene
                 and when > eyes.arrived_at
@@ -1149,6 +1281,12 @@ def decide(eyes, hands, now):
         # the weapon in hand doesn't hurt him: no shot at him (act.py) - it only empties the gun (the logs: 30
         # M16 bullets into him while running from him, 4 tries)
         hands.spare = eyes.boss_card
+    if boss_here and eyes.still:
+        # one who fights by a pattern we know (bosses.json "fights")
+        plan = bossfight.plan(eyes, now, weapons_for_him(eyes, marks, fresh_arrows))
+        if plan is not None:
+            hands.spare = None
+            return plan
     marked, lead = None, math.inf
     mine, his = {}, {}
     if boss_here and not armed:
@@ -1205,6 +1343,10 @@ def decide(eyes, hands, now):
     peeking = loaded and not boss_here and not rushed and bool(eyes.shooters)
     # (a loaded gun: the rules for guns below, not these. They kept its shots for "a quiet moment", waited up to 25 s for
     # one and threw it - the logs: 5 of 6 tries with a loaded gun thrown so ended dead)
+    if not boss_here and not eyes.gunmen and not rushed:
+        step = bomb_first(eyes, hands, you, now)
+        if step is not None:
+            return step
     # (bot/ahead.py plays the next seconds through: with a gun too)
     if not boss_here and stealth.our_turn(not loaded or ahead.ready(eyes), now):
         # nothing to shoot with: behind their backs
@@ -1765,6 +1907,7 @@ def decide(eyes, hands, now):
             loaded
             and eyes.behind_door
             and not eyes.lying
+            and eyes.target not in eyes.harmless
             and not [card for card in gunmen if card != eyes.target]
             and not waited(eyes.target, True, now)
             and not door_waited(eyes.target, now)
@@ -1833,11 +1976,22 @@ def decide(eyes, hands, now):
             return Plan(
                 text=f"MEETING a charging enemy {enemy_far:3.0f} away, {eyes.closing:3.0f}/s"
             )
+        if eyes.gun and eyes.ammo != 0 and not eyes.lying and enemy_far < MUZZLE + 4:
+            # (a bullet's born in front of you: he's too close for it - a step back, then the shot)
+            back = stealth.step_off(eyes, you, target_xy)
+            if back is not None:
+                return Plan(
+                    goal=back,
+                    close_enough=0,
+                    text=f"TOO CLOSE FOR A SHOT {enemy_far:3.0f} away - back",
+                )
         if eyes.gun and eyes.ammo != 0 and not eyes.lying:
             # a gun: no need to walk up to him - get within SHOOT_FROM and stand, act() fires.
             # A lying one can't be shot (bullets fly over him) - he gets executed like with fists.
             # Still up after MISSES shots: something's in the way (an open door) - walk up, act() fires on the way
             missed = hands.shot_at == eyes.target and hands.shots >= MISSES
+            # (the fat man walks on with a shell in him, then falls: not at him)
+            missed = missed and eyes.target not in eyes.fat
             if (
                 boss_here
                 and hands.shot_at == eyes.target
@@ -1854,8 +2008,8 @@ def decide(eyes, hands, now):
             # every step at him is in his sight (the logs: 249 -> 213 at a Gun 7 guy, into a hall of five)
             close = SHOOT_FROM * reach
             if eyes.door_shot and eyes.target not in eyes.shooters:
-                # the shot would hit the door (act() holds it): on, round it
-                close = REACH
+                # the shot would hit the door (act() holds it): on, round it - till it's fired all the same (act.py)
+                close = DOOR_SWING - 4
             if target_sees and eyes.target in eyes.shooters:
                 close = max(close, enemy_far)
             if gunmen and peeking:
@@ -1874,9 +2028,16 @@ def decide(eyes, hands, now):
                     )
                 if len(gunmen) > 1 or (target_sees and enemy_far > MISS_CLOSER):
                     missed = False
+            other = other_spot(eyes, hands, target_xy, now)
+            if other is not None:
+                return Plan(
+                    goal=other,
+                    close_enough=CLEAR_STEP,
+                    text=f"NO SHOT FROM HERE at the one {enemy_far:3.0f} away - {math.dist(other, you):3.0f} on",
+                )
             return Plan(
                 goal=target_xy,
-                close_enough=REACH if missed else close,
+                close_enough=min(REACH, close) if missed else close,
                 text=f"SHOOTING at an enemy {enemy_far:3.0f} away, ammo {eyes.ammo}"
                 + (", missed - closer" if missed else ""),
             )
@@ -2192,6 +2353,14 @@ def decide(eyes, hands, now):
             goal=eyes.stairs,
             close_enough=0,
             text=f"TO THE STAIRS {math.dist(eyes.stairs, you):3.0f} away",
+        )
+    out = ways.way_out(eyes)
+    if out is not None:
+        # every floor done, no car on this one: out by the door you came in (see core/stairs.py EXITS_FILE)
+        return Plan(
+            goal=out,
+            close_enough=0,
+            text=f"OUT OF THE LEVEL {math.dist(out, you):3.0f} away",
         )
     # a floor we were shown a spot on (tools/scene_tool.py), and nothing else to do: walk there
     spot = game.scenes.get(eyes.scene)

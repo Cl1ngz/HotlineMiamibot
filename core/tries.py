@@ -7,6 +7,7 @@
 # A level's try: from its first floor till its car (passed) or till you die, on any floor. R starts the floor again:
 # on the first one that's a new try of the level too, on a later one it isn't (its start was skipped).
 import math
+from collections import deque
 from dataclasses import dataclass, field
 
 from .history import SAME_START
@@ -38,8 +39,13 @@ IDLE_MOVE = 100
 HIT_NEAR = 40
 HIT_FAR = 75
 SHOT_FAR = 260
+# s: a bullet of his may still get you, he's out of line or dead already
+BULLET_FOR = 1.0
 # what an enemy carries that isn't in weapon_names.json, by his picture (card +0xA0)
 BARE = {0x7F: "dog", 0x22: "fists"}
+# level 8: the big man (walks, hits, falls, looks round) and the Biker (walks, winds up, leaps, throws)
+BARE.update(dict.fromkeys((0x153, 0x154, 0x157, 0x2CC), "thug"))
+BARE.update(dict.fromkeys((0x16F, 0x16E, 0x177, 0x178), "the Biker"))
 
 
 @dataclass
@@ -158,6 +164,22 @@ def killer(look, names):
     return None
 
 
+def bullet(aimed, end, names):
+    """Nobody was near in the last frame: the one with a gun who had you in line last, BULLET_FOR before the end at most - what he
+    shot was on its way still, he down or behind a wall (the log of Dec 25: 6 deaths by nobody, 4 of them level 7's
+    waiters). None: nobody."""
+    lately = [one for one in aimed if 0 <= end - one[0] < BULLET_FOR]
+    if not lately:
+        return None
+    _, man, far = lately[-1]
+    return {
+        "with": weapon_name(man.picture, names),
+        "kind": None if man.kind is None else hex(man.kind),
+        "far": round(far),
+        "sees": False,
+    }
+
+
 class Tries:
     """Watches you play and gives every finished try to add(record). levels: core/history.py Levels (it learns)."""
 
@@ -173,6 +195,8 @@ class Tries:
         self.sat = self.menu = False
         self.gone = self.was_gone = None
         self.car_at = -math.inf  # when you were by a lit car last
+        # (when, who with a gun had you in line, how far)
+        self.aimed = deque(maxlen=200)
         self.now = None  # the Try going on
         self.open = {}  # {floor: Try} left with someone alive
         self.run = None
@@ -203,6 +227,12 @@ class Tries:
             if self.gone is None and (away or renamed):
                 self.gone = self.leave(now, look, gap, away)
         self.last, self.seen_at, self.hidden_at = look, now, None
+        guns = [m for m in look.men.values() if m.gun and m.sees and not m.down]
+        if guns:
+            far, man = min(
+                ((math.dist(m.xy, look.you), m) for m in guns), key=lambda one: one[0]
+            )
+            self.aimed.append((now, man, far))
         if look.car is not None and math.dist(look.you, look.car) < CAR_NEAR:
             self.car_at = now
         self.sat = self.menu = False
@@ -458,7 +488,11 @@ class Tries:
             "seconds": round(end - attempt.start, 1),
             "kills": attempt.kills,
             "men": attempt.full,
-            "killer": killer(look, self.names) if result == "died" else None,
+            "killer": (
+                killer(look, self.names) or bullet(self.aimed, end, self.names)
+                if result == "died"
+                else None
+            ),
             "weapon": attempt.weapon,
             "text": look.text,
             "policy": attempt.policy,

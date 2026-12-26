@@ -1,6 +1,7 @@
 {
-    "about": "The mask choice at a chapter's start. place: how many presses of S from Richard down to it (minus: of W, up - the list goes round). open: coloured in the user's videos of Dec 23 and 24 2026 (false: black, 'unavailable'). what: said on web pages, NOT tested in our game. worn: the one put on last - the list opens on it.",
+    "about": "The mask choice at a chapter's start. place: how many presses of S from Richard down to it (minus: of W, up - the list goes round). open: coloured in the user's videos of Dec 23 and 24 2026 (false: black, 'unavailable'). what: said on web pages, NOT tested in our game. opens: the one the list opens on, always (53 choices of 53 in the log of Dec 25 2026). worn: the one put on last.",
     "puts_on": "0x10d",
+    "opens": "Richard",
     "worn": "Earl",
     "masks": {
         "Richard": {"place": 0, "open": true, "animal": "rooster", "what": "nothing", "source": "the name seen in the videos"},

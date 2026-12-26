@@ -56,6 +56,8 @@ class Eyes:
     # the weapon we go for already (bot/loadout.py)
     going_for: tuple | None = None
     pressed_for: tuple | None = None
+    # {(x, y, frame) to the pixel: its (x, y) as the game has it}
+    floor_raw: dict = field(default_factory=dict)
     # where you swapped a weapon for another one on this floor (see arsenal.py SWAPS_MOST)
     swaps: list = field(default_factory=list)
     # weapons walk() couldn't get to (pushed at them, didn't move): where they lie - skipped on this floor
@@ -69,6 +71,8 @@ class Eyes:
     # points at, when you came, the stairs you came by (they lead back)
     scene: str = ""
     wall_cards: int = -1
+    # {card: its place} of a few of the walls: gone = another floor (see.py other_floor)
+    wall_marks: dict = field(default_factory=dict)
     # the cards that are walls or doors (see.py: found once a floor, then only those are read)
     box_cards: list = field(default_factory=list)
     area: tuple | None = (
@@ -85,10 +89,13 @@ class Eyes:
     # the glass panes set in walls, and the ones someone walked across: broken, or never glass (see.py
     # update_doors) - walkable till the floor starts again
     windows: list = field(default_factory=list)
+    # what stops one who walks: the walls, the glass, the doors that never open (bot/patrol.py)
+    stops: list = field(default_factory=list)
     broken: set = field(default_factory=set)
     # the wall boxes of the last read (a bomb took some: see.py blasted), the bomb doors standing (bombs.json)
     wall_boxes: set = field(default_factory=set)
     bombs: list = field(default_factory=list)
+    blast_at: float = -math.inf  # when they went off (see.py blasted)
     # the planks that let you in and never out (core/walls.py ONE_WAY), did you come in by one since the floor's
     # start - and the ones that are a wall now because of it (see.py lock_behind)
     one_way: list = field(default_factory=list)
@@ -106,6 +113,7 @@ class Eyes:
     door_cards: dict = field(default_factory=dict)
     leaves: dict = field(default_factory=dict)
     door_angles: dict = field(default_factory=dict)
+    closed: list = field(default_factory=list)  # ...the ones shut now
     planks: list | None = None
     # the spots you came in at (a floor's start - see.py START_NEAR)
     starts: list = field(default_factory=list)
@@ -148,6 +156,9 @@ class Eyes:
     swapped_at: float = -math.inf
     # shots from the gun in hand since you took it (its ammo can't always be read - decide.py counts them off)
     fired_with: int = 0
+    # the floor and the gun (frame, its shots) of the last frame, and the gun you came to each floor with: a restart gives it back
+    had: tuple = ("", None)
+    came_with: dict = field(default_factory=dict)
     shot_at: float = (
         -math.inf
     )  # when your gun fired last (they hear it), and where you stood
@@ -208,6 +219,10 @@ class Eyes:
     # load_kind_rules)
     only_shot: dict = field(default_factory=dict)
     no_punch: dict = field(default_factory=dict)
+    # the ones one shot doesn't stop (game.fat, among only_shot too) and {card: [(when, how likely it hit, pellets in him
+    # then), ...]} - what we shot at them
+    fat: set = field(default_factory=set)
+    bled: dict = field(default_factory=dict)
     # {card: since when} each knocked down one lies, and where the one to run to before he gets up lies (see.py
     # RUSH_IN), None: none
     down_since: dict = field(default_factory=dict)
@@ -233,6 +248,8 @@ class Eyes:
     deaf: set = field(default_factory=set)
     all_round: set = field(default_factory=set)
     roams: set = field(default_factory=set)
+    # {card: one look of his, and he sees you: so likely} (addresses.json "notices")
+    notices: dict = field(default_factory=dict)
     # {card: (where he looks or None: not known, so far to each side of it, so far)} of the ones who don't know of you
     # yet (bot/stealth.py) - the others look everywhere. And what each could see looking everywhere, all of them
     views: dict = field(default_factory=dict)

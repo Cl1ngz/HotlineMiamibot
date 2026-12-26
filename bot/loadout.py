@@ -517,8 +517,11 @@ def press(grab, eyes, hands, now, stuck=False):
     reach = PRESS_BARE if what == "bare" else PRESS_ARMED
     if far > (GRAB_STUCK if stuck else reach):
         return False, f"{far:.0f} away: closer"
-    first = arsenal.takes(eyes, you, max(TAKE_REACH, far))
-    if not any(math.dist(spot[:2], grab) < GRAB_SAME for spot in eyes.floor_all):
+    # (it may lie up to GRAB_SAME further than grab says - the log of Dec 25: nobody in reach then, the bot crashed)
+    first = arsenal.takes(eyes, you, max(TAKE_REACH, far + GRAB_SAME))
+    if first is None or not any(
+        math.dist(spot[:2], grab) < GRAB_SAME for spot in eyes.floor_all
+    ):
         # the briefcase, what the arrow shows - none of the list. With a weapon in hand and nothing there it flies away
         if grab in eyes.goals or grab in eyes.arrows or what == "bare":
             return True, "taking it"

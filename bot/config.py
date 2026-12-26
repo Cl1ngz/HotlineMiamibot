@@ -31,8 +31,10 @@ CAR_WAIT = 0.4
 GRAB_STUCK = 34
 GRAB_SAME = 4  # a weapon this close to plan.grab is the one pressed for
 # the mask to put on at a chapter's start: the first of these that's there (masks.json: what each one does and where in the
-# list it is). ["Richard"]: as before. []: the bot leaves that screen to you
-MASK = ["Earl", "Rufus", "Richard"]
+# list it is). Most of its deaths are bullets (the log of Dec 25: 31 of 54) - so the two that survive some first (the
+# simulator, 2 bullets survived: 70 of 100 floors passed, without 55), then a knife to start with, then doors that kill.
+# ["Richard"]: none of it. []: the bot leaves that screen to you
+MASK = ["Earl", "Rufus", "Dennis", "Don Juan", "Richard"]
 # you died: the bot presses R (bot/restart.py). False: you do
 AUTO_RESTART = True
 # the next seconds played through before each step (bot/ahead.py). False: only the older rules (bot/stealth.py, bot/peek.py)
