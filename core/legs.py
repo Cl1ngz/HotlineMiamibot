@@ -3,10 +3,10 @@
 #
 #   keys_toward(you, point)          which keys walk from you toward point: e.g. {KEY_W, KEY_D} = up-right
 #   next_point(path, you)            the first point of the path you haven't reached yet
-#   hold(mem, mem_rw, keys, held)    hold exactly these keys (presses new ones, lets go of old ones)
+#   hold(mem, mem_rw, keys, held)    hold exactly these keys (presses new ones and lost ones, lets go of old ones)
 import math
 
-from .hands import KEY_A, KEY_D, KEY_S, KEY_W, key_down, key_up
+from .hands import KEY_A, KEY_D, KEY_S, KEY_W, key_down, key_held, key_up
 from .path import CELL, cell_of
 
 # closer than this on one axis -> don't press a key for that axis (no zig-zag)
@@ -153,6 +153,9 @@ def hold(mem, mem_rw, keys, held):
     """Hold exactly `keys`. `held` = what we're holding now. Returns what we hold afterwards."""
     for key in held - keys:
         key_up(mem, mem_rw, key)
-    for key in keys - held:
-        key_down(mem, mem_rw, key)
+    for key in keys:
+        # one we hold can come up by itself: you tapped it, the window lost the keyboard for a moment (the logs of
+        # Dec 26: S gone, the bot stood 3 s right by the boss - "ROUND THE BOSS, risk 0.00", dead, twice)
+        if key not in held or not key_held(mem, key):
+            key_down(mem, mem_rw, key)
     return keys

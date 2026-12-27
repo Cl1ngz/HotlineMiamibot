@@ -21,6 +21,13 @@ UNLIT_AFTER = 1.0
 # car that shows a moment later
 UNLIT_NEW = 6.0
 FAR = 99
+# the next floor's stairs show 0.1 s before you jump there, its name 0.4-2 s after it: for so long they looked like the
+# last floor's (the logs of Dec 26: "learned" so, level 8 done, the bot went up and down between two floors for 50 s).
+# Stairs count when they've been there this long, no jump meanwhile
+STAY_FOR = 0.25
+NAME_WITHIN = 3.0
+# known stairs that aren't there, this long after you came to a floor that's done: wrong, forgotten
+WRONG_AFTER = 3.5
 
 
 class State:
@@ -38,6 +45,11 @@ class State:
         self.on = None  # (floor, the stairs we go to)
         # (the floor before, its stairs you left by, where you came out here) - till this floor's stairs are known
         self.link = None
+        self.jumped = None  # when you jumped to a floor whose name we don't have yet
+        self.men = False  # somebody alive there?
+        self.fresh = {}  # {(x, y): since when} stairs seen here a moment ago
+        # the floor whose known stairs we've compared, at this visit
+        self.checked = None
 
 
 state = State()
@@ -85,18 +97,49 @@ def moved(eyes, now):
     before, trail = state.scene, list(state.trail)
     state.scene, state.came_at = eyes.scene, eyes.arrived_at
     state.trail.clear()
+    jump = eyes.arrived_at if state.jumped is None else state.jumped
+    state.fresh, state.checked, state.jumped, state.men = {}, None, None, False
     state.back = eyes.scene in state.done
     came = eyes.starts[-1] if eyes.starts else eyes.you
     # (up to the jump: after it you stood on the new floor with the last one's name)
-    left = [xy for when, xy in trail if when < eyes.arrived_at] or [
-        xy for _, xy in trail
-    ]
+    left = [xy for when, xy in trail if when < jump] or [xy for _, xy in trail]
     fresh = bool(trail) and now - trail[-1][0] < CAME_WITHIN
     state.link = (
         (before, closest(before, left[-6:]), came) if fresh else (None, None, came)
     )
     if not state.back:
         state.entry[eyes.scene] = None
+
+
+def between(eyes, now):
+    """Have you just jumped, and we may still have the last floor's name for this one?"""
+    return eyes.arrived_at != state.came_at and now - eyes.arrived_at < NAME_WITHIN
+
+
+def look(eyes, now):
+    """The stairs here: which ones are there for good (see STAY_FOR), and do the known ones fit?"""
+    if between(eyes, now):
+        state.fresh = {}
+        if state.jumped is None:
+            state.jumped = eyes.arrived_at
+        return
+    # (or the same floor again: a restart)
+    state.came_at, state.jumped = eyes.arrived_at, None
+    state.fresh = {xy: state.fresh.get(xy, now) for xy in eyes.exits}
+    stay = {xy for xy, since in state.fresh.items() if now - since > STAY_FOR}
+    if stay:
+        state.exits[eyes.scene] = stay
+    if not stay or state.checked == eyes.scene or now - eyes.arrived_at < WRONG_AFTER:
+        return
+    state.checked = eyes.scene
+    known = game.stairs_to.get(eyes.scene, {})
+    right = {name: to for name, to in known.items() if name in {key(xy) for xy in stay}}
+    if len(right) < len(known):
+        print(
+            f"\nSTAIRS that aren't here: {sorted(set(known) - set(right))} - forgot them"
+        )
+        game.stairs_to[eyes.scene] = right
+        save_stairs(game.stairs_to)
 
 
 def watch(eyes, now):
@@ -108,8 +151,11 @@ def watch(eyes, now):
     while state.trail and now - state.trail[0][0] > CAME_WITHIN:
         state.trail.popleft()
     state.trail.append((now, eyes.you))
-    if eyes.exits:
-        state.exits.setdefault(eyes.scene, set()).update(eyes.exits)
+    look(eyes, now)
+    if between(eyes, now):
+        # (the next floor's - or this one's, from its start)
+        state.men = state.men or bool(eyes.still)
+        return
     if state.link is not None and state.exits.get(eyes.scene):
         # (a floor's stairs are looked for when it's done: only then it's known by which you came)
         before, by, came = state.link
@@ -120,8 +166,9 @@ def watch(eyes, now):
             learn(eyes.scene, mine, before)
         if not state.back:
             state.entry[eyes.scene] = mine
-    if eyes.still:
+    if eyes.still or state.men:
         # somebody's alive here again: the level from this floor on - what you did after it is to be done again
+        state.men = False
         if eyes.scene in state.done:
             del state.done[state.done.index(eyes.scene) :]
             state.back = False
@@ -166,8 +213,10 @@ def pick(eyes, lit, now):
     """The stairs to go to now (x, y) of the lit ones - or of all of them, back on a floor done before - or None."""
     here = eyes.scene
     exits = sorted(eyes.exits)
-    if here != state.scene and len(exits) > 1:
-        return None  # (just came: watch() has to see the floor first)
+    if not eyes.still and (
+        here != state.scene or between(eyes, now) or here not in state.exits
+    ):
+        return None  # (just came, just lit: watch() has to see them first)
     if eyes.still or here != state.scene or (len(exits) < 2 and not state.back):
         return lit[0] if lit else None
     usable = lit

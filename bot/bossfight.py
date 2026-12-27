@@ -1,6 +1,6 @@
 # https://github.com/Cl1ngz/HotlineMiamibot
 # bot/bossfight.py - a boss who fights by a pattern: get the weapon that hurts him, keep out of his leaps and throws, hit
-# him while his hands are empty
+# him while he can't fight back - the first time he only goes down for a moment
 #   plan(eyes, now, weapons)   -> a Plan with the keys to hold, or None: no such boss here (decide.py goes on)
 # What he does is told by the picture of his card - which picture is what, how long it takes, in what order his attacks
 # come: bosses.json "fights", a new boss like that = his numbers there, no new code.
@@ -18,8 +18,12 @@ from .boxes import Plan
 from .config import EMPTY_HANDS
 
 STEP = 1 / 30
-STEPS = 28  # 0.93 s
-TURN = 9  # steps in the first direction, the rest in the second
+AHEAD = 0.93  # s: so far we look...
+# ...before a throw till it's past you, this far at most, in longer steps: from 100 px and less no way out of it,
+# the room for it has to be made 2 s before
+THROW_AHEAD, THROW_PAST, LONG_STEP = 2.3, 0.45, 1 / 20
+# s in the first direction, the rest in the second (the later ones: only when we look that far)
+TURN, TURNS = 0.3, (0.8, 1.4)
 RUN, SLANT = 180.0, 0.84  # px/s; on a slant this much of it on each axis
 LATE = 1  # steps till the new keys do anything
 # (keys, right, down)
@@ -42,23 +46,40 @@ DEATH = 3.0
 HITS, MISSES = 26.0, 55.0  # px: a leap this close gets you, this far doesn't
 # ...the same for the thing he threw (the logs: 7 px off its line dead, 18 alive)
 BLADE, CLEAR = 17.0, 32.0
-ROOM = 100.0  # px: this far from him while he's armed
+ROOM = 100.0  # px: this far from him while he's armed...
+THROW_ROOM = 200.0  # ...and he's about to throw: from closer you can't step out of its way in time
+# ...and closer than his "touch" (bosses.json) he gets you at once, no wind-up (the logs of Dec 26: 9 deaths of 25,
+# 22-41 px away as he turned): this much further is safe
+TOUCH_ROOM = 14.0
 # at the end of a way: the furthest from him you could still run, this many cells at most (not into a corner)
-RUNS = 9
-OPEN = 190.0  # px from him at the end of such a run: room enough
-STAY = 0.006  # another way than the last one: this much better
+RUNS = 18
+# px from him at the end of such a run: room enough (...before a throw)
+OPEN, THROW_OPEN = 190.0, 300.0
+STAY = 0.006  # another way than the last one: this much better...
+# ...out of the way of his throw, this long before it till it's past: two ways as good, a bit of each is none
+STAY_THROW, THROW_NEAR = 0.3, 0.25
 # not to stand: a way that doesn't get you STANDS px off in its first part costs this much more (he may come at any
 # moment, from standing you're 0.1 s late - and "a moment later" is put off for ever)
 STANDS, STANDING = 24.0, 0.04
 # a hit from this close; near him all the while his hands are empty - this long before he's armed again: away
 STRIKE = 20.0
 AWAY_BEFORE = 0.3
+# his hands empty he can't be hurt yet: this far from where he goes, till he stands there (the logs of Dec 26: right
+# behind him, his blade came out of the wall at once - dead)
+WAIT = 62.0
+# px, s: he's there, and doesn't stand for it: he has it again
+AT_END, PAST_END = 26.0, 0.25
+# he went down (picture "lies") and will be up again: this far away by then. Still down so long after that: he stays
+CLEAR_OF = 150.0
+STAYS_DOWN = 1.5
 # he stands with a picture we don't know this long: he lies, or he can't - at him. Still there: SPACE on him too
 KNOWN_STILL = 0.15
 LIES = 1.0
 ON_HIM = 16  # px: this close to him then
 MOVES = 60.0  # px/s: he walks
 STEPS_OFF = 8.0  # px: the fight's on (his picture changes 4 px up, his talk over)
+# pushing one way for PUSHED s, not PUSHED_BY px further: something's there the map doesn't know (a door's leaf): round it
+PUSHED, PUSHED_BY, ROUND_FOR = 0.12, 5.0, 2.0
 FORGET = 1.5  # not seen for this long: the fight from its start
 
 
@@ -74,13 +95,22 @@ class State:
         self.turn = 0  # how many of his attacks since the last throw
         self.free_at = 0.0  # his last attack ended then: the pause till the next one
         self.thrown = None  # (when, from where, the way it flies, where it stops)
+        self.there = None  # since when he's where it stopped
+        self.downs = 0  # how often he went down
         self.cell_key, self.free, self.runs = None, None, None
         self.steps_key, self.steps = None, None
         self.last = None  # the first way of the last plan
+        self.pushing = None  # (since when, from where, which way) we go now
+        self.bumps = {}  # {cell: till when it counts as a wall}
         self.told = set()
 
 
 state = State()
+
+
+def talks(eyes):
+    """Is he here and hasn't begun: the game holds you while he talks - that's no wall in front of you."""
+    return state.scene == eyes.scene and state.fight is not None and not state.began
 
 
 def fight_of(picture):
@@ -111,14 +141,15 @@ def tables(eyes, fight):
     # (in his room we stay in it: its doors lead to a corridor, a dead end)
     room = fight.get("room", {}).get(eyes.scene, [0, 0, 0, 0])
     inside = in_box(eyes.you, room)
-    key = eyes.scene, eyes.area, inside, hash(frozenset(eyes.blocked))
+    blocked = eyes.blocked | set(state.bumps)
+    key = eyes.scene, eyes.area, inside, hash(frozenset(blocked))
     if key == state.cell_key:
         return
     state.cell_key, state.steps_key = key, None
     x0, y0, x1, y1 = eyes.area
     free = np.ones((y1 - y0 + 3, x1 - x0 + 3), dtype=bool)
     free[0, :] = free[-1, :] = free[:, 0] = free[:, -1] = False
-    for x, y in eyes.blocked:
+    for x, y in blocked:
         if x0 <= x <= x1 and y0 <= y <= y1:
             free[y - y0 + 1, x - x0 + 1] = False
     if inside:
@@ -141,6 +172,24 @@ def tables(eyes, fight):
             runs[:, :, i] = goes * (1 + next_to(runs[:, :, i], sx, sy))
     runs *= CELL
     state.free, state.runs = free, runs
+
+
+def bumped(you, now):
+    """Remember the cell in front when we push at something and don't move."""
+    state.bumps = {cell: till for cell, till in state.bumps.items() if till > now}
+    if state.pushing is None:
+        return
+    since, start, (right, down) = state.pushing
+    if math.dist(you, start) > PUSHED_BY:
+        state.pushing = now, you, (right, down)
+    elif now - since > PUSHED:
+        for ahead in ((right, 0), (0, down), (right, down)):
+            if any(ahead):
+                spot = you[0] + CELL * np.sign(ahead[0]), you[1] + CELL * np.sign(
+                    ahead[1]
+                )
+                state.bumps[cell_of(spot)] = now + ROUND_FOR
+        state.pushing = None
 
 
 def at(eyes, x, y):
@@ -226,8 +275,11 @@ def follow(eyes, now):
         state.began = state.free_at = now - STEPS_OFF / RUN
     if what != state.what:
         before, state.what, state.since = state.what, what, now
-        if before in ("leaps", "throws", "stuck"):
+        if before in ("leaps", "throws", "stuck", "lies"):
             state.free_at = now
+        if what == "lies" or what == "unknown" and before == "stuck":
+            state.downs += 1
+            state.turn, state.thrown = 0, None
         if what == "leaps" and before != "leaps":
             state.turn += 1
         elif before == "stuck":
@@ -237,9 +289,28 @@ def follow(eyes, now):
         way = aim_of(xy, eyes.you)
         out_at = state.since + fight["throws_after"]
         state.turn, state.thrown = 0, (out_at, xy, way, stops_at(eyes, xy, way))
-    if state.thrown is not None and now - state.thrown[0] > fight["empty_for"]:
-        state.thrown = None  # (never seen at the wall: he has it again)
+    if state.thrown is None or what == "stuck":
+        state.there = None
+    elif state.there is None and math.dist(xy, state.thrown[3]) < AT_END:
+        state.there = now
+    over = state.there is not None and now - state.there > PAST_END
+    if state.thrown is not None and (
+        over or now - state.thrown[0] > fight["empty_for"]
+    ):
+        # (he took it in passing, or we never saw him at the wall: he has it again)
+        state.thrown, state.free_at = None, now
     return True
+
+
+def gets_up(fight, now):
+    """Does he lie there? How long till he's up again (s) - inf: he stays. None: he's on his feet."""
+    held = now - state.since
+    if state.what != "lies" and not (state.what == "unknown" and state.downs):
+        return None
+    left = fight["lies_for"] - held
+    if state.downs >= fight["hits"] or left < -STAYS_DOWN:
+        return math.inf
+    return max(0.0, left)
 
 
 def attack_next(fight):
@@ -250,18 +321,41 @@ def attack_next(fight):
     return order[turn], fight["pauses"][turn]
 
 
-def ways_go(eyes, you):
-    """The spots of every pair of directions, step by step: (STEPS, pairs, 2)."""
-    out = np.empty((STEPS, len(PAIRS), 2))
-    x, y = (np.full(len(PAIRS), v) for v in stood(eyes, you))
+def attack_in(fight, now):
+    """("leap" or "throw", how many s till it begins - after the wind-up; inf: not now)."""
+    kind, pause = attack_next(fight)
+    winds, what = fight["winds_up_for"], state.what
+    if state.thrown is not None and now < state.thrown[0]:
+        # (still in his hand: it flies at where you'll be then)
+        return "throw", state.thrown[0] - now
+    if what == "winds_up":
+        starts = max(0.0, winds - (now - state.since))
+        return kind, starts + (fight["throws_after"] if kind == "throw" else 0.0)
+    if (
+        what in ("leaps", "throws")
+        or state.thrown is not None
+        or state.began is None
+        or gets_up(fight, now) is not None
+    ):
+        return kind, math.inf
+    return kind, max(0.0, state.free_at + pause - now) + winds
+
+
+def ways_go(eyes, you, steps, step, turns):
+    """The spots of every pair of directions, step by step: (steps, pairs - for each of the turns, 2)."""
+    n = len(PAIRS) * len(turns)
+    first, second = np.tile(FIRST, (len(turns), 1)), np.tile(SECOND, (len(turns), 1))
+    turned = np.repeat([round(turn / step) for turn in turns], len(PAIRS))[:, None]
+    out = np.empty((steps, n, 2))
+    x, y = (np.full(n, v) for v in stood(eyes, you))
     inside = not state.free[at(eyes, x[0], y[0])]
     going = np.array(peek.state.speed, dtype=float)
-    for k in range(STEPS):
-        want = going[None, :] if k < LATE else (FIRST if k < TURN else SECOND)
-        nx = x + want[:, 0] * STEP
+    for k in range(steps):
+        want = going[None, :] if k < LATE else np.where(k < turned, first, second)
+        nx = x + want[:, 0] * step
         ok = state.free[at(eyes, nx, y)] | inside
         x = np.where(ok, nx, x)
-        ny = y + want[:, 1] * STEP
+        ny = y + want[:, 1] * step
         ok = state.free[at(eyes, x, ny)] | inside
         y = np.where(ok, ny, y)
         out[k, :, 0], out[k, :, 1] = x, y
@@ -273,74 +367,77 @@ def fades(far, sure, none):
     return np.clip((none - far) / (none - sure), 0.0, 1.0)
 
 
-def danger(fight, spots, now):
-    """How likely each way gets you killed in the next moments (0-1), and where he is meanwhile (STEPS, pairs, 2)."""
+def danger(fight, spots, step, now):
+    """How likely each way gets you killed in the next moments (0-1), and where he is meanwhile (steps, pairs, 2)."""
     n = spots.shape[1]
     him = np.tile(np.array(state.spots[-1][1], dtype=float), (n, 1))
     where = np.empty_like(spots)
     risk = np.zeros(n)
     what, held = state.what, now - state.since
-    kind, pause = attack_next(fight)
+    kind, starts = attack_in(fight, now)
+    touch = fight["touch"]
     empty = state.thrown is not None
-    # when his next attack begins, from now on: the wind-up, then the leap or the throw
+    lies = gets_up(fight, now)
     winds = fight["winds_up_for"]
-    if what == "winds_up":
-        starts = max(0.0, winds - held)
-        starts += fight["throws_after"] if kind == "throw" else 0.0
-    elif what in ("leaps", "throws") or empty or state.began is None:
-        starts = math.inf
-    else:
-        starts = max(0.0, state.free_at + pause - now) + winds
     leap_left = fight["leaps_for"] - held if what == "leaps" else 0.0
+    # which way round you he goes now
+    out = spots[0, 0] - him[0]
+    side = np.sign(out[0] * state.speed[1] - out[1] * state.speed[0]) or 1.0
     fly = None  # (where the thrown thing is, its way) for each pair
-    if empty and now < state.thrown[0]:
-        # (still in his hand: it flies at where you'll be then)
-        kind, starts = "throw", state.thrown[0] - now
-    elif empty:
+    if empty and now >= state.thrown[0]:
         when, start, way, _ = state.thrown
         gone = (now - when) * fight["throw_speed"]
         spot = (start[0] + way[0] * gone, start[1] + way[1] * gone)
         if gone < math.dist(start, state.thrown[3]) + 20:
             fly = np.tile(np.array(spot), (n, 1)), np.tile(np.array(way), (n, 1))
-    for k in range(STEPS):
-        t, you = k * STEP, spots[k]
+    for k in range(len(spots)):
+        t, you = k * step, spots[k]
         gap = you - him
         far = np.hypot(gap[:, 0], gap[:, 1]) + 1e-6
         toward = gap / far[:, None]
+        right = np.stack((-toward[:, 1], toward[:, 0]), axis=1)
         if t < leap_left or (
             kind == "leap" and starts <= t < starts + fight["leaps_for"]
         ):
-            step = np.minimum(fight["leap_speed"] * STEP, far)
-            him = him + toward * step[:, None]
-            risk = np.maximum(risk, fades(far - step, HITS, MISSES))
+            by = np.minimum(fight["leap_speed"] * step, far)
+            him = him + toward * by[:, None]
+            risk = np.maximum(risk, fades(far - by, HITS, MISSES))
+        elif lies is not None and t < lies or what == "stuck":
+            pass
         elif empty:
-            him = him + np.array(empty_step(fight, now + t, him[0]))
+            him = him + np.array(empty_step(fight, now + t, him[0], step))
+            if math.dist(him[0], state.thrown[3]) < AT_END:
+                # (he may have it again at once)
+                risk = np.maximum(risk, 0.3 * fades(far, touch, touch + TOUCH_ROOM))
         elif t < starts - winds:
-            # he comes after you, slower the closer he is
-            pace = np.clip((far - 55.0) * 5.0, 0.0, RUN) * STEP
-            him = him + toward * pace[:, None]
+            # he comes after you, close by he goes round you instead
+            aside = side * np.radians(np.interp(far, *fight["circles"][:2]))
+            pace = np.interp(far, fight["circles"][0], fight["circles"][2]) * step
+            on = toward * np.cos(aside)[:, None] + right * np.sin(aside)[:, None]
+            him = him + on * pace[:, None]
+            risk = np.maximum(risk, fades(far, touch, touch + TOUCH_ROOM))
         if kind == "throw" and fly is None and starts <= t:
             fly, starts = (him.copy(), toward.copy()), math.inf
         if fly is not None:
             spot, way = fly
-            step = fight["throw_speed"] * STEP
-            along = np.clip(((you - spot) * way).sum(axis=1), 0.0, step)
+            flies = fight["throw_speed"] * step
+            along = np.clip(((you - spot) * way).sum(axis=1), 0.0, flies)
             near = you - spot - way * along[:, None]
             risk = np.maximum(
                 risk, fades(np.hypot(near[:, 0], near[:, 1]), BLADE, CLEAR)
             )
-            fly = spot + way * step, way
+            fly = spot + way * flies, way
         where[k] = him
     return risk, where
 
 
-def empty_step(fight, when, him):
-    """His step in STEP, his hands empty: he stands a moment, then straight to the thing in the wall."""
+def empty_step(fight, when, him, step):
+    """His step in so many s, his hands empty: he stands a moment, then straight to the thing in the wall."""
     thrown, _, _, end = state.thrown
     if state.what == "stuck" or when - thrown < fight["stands_for"]:
         return 0.0, 0.0
     far = math.dist(him, end)
-    go = min(RUN * STEP, max(0.0, far - 16))
+    go = min(RUN * step, max(0.0, far - 16))
     way = aim_of(him, end)
     return way[0] * go, way[1] * go
 
@@ -380,6 +477,7 @@ def plan(eyes, now, weapons=()):
         return None
     fight, you, xy = state.fight, eyes.you, eyes.boss_xy
     far, what = math.dist(xy, you), state.what
+    bumped(you, now)
     tables(eyes, fight)
     ready = armed(eyes, fight)
     spot = None
@@ -389,7 +487,7 @@ def plan(eyes, now, weapons=()):
         ]
         spot = min(lying, key=lambda one: math.dist(one, you), default=None)
     if state.began is None:
-        # he talks, or he hasn't seen you: to the weapon, by the usual way
+        # he talks, or he hasn't seen you (the game walks you in itself): to the weapon, by the usual way
         if spot is not None:
             return Plan(
                 grab=spot,
@@ -407,49 +505,85 @@ def plan(eyes, now, weapons=()):
             text=f"BACK INTO THE BOSS'S ROOM {math.dist(middle, you):3.0f} away",
         )
     still = math.hypot(*state.speed) < MOVES and now - state.since > KNOWN_STILL
-    if what == "unknown" and still and now - state.since > LIES and ready:
+    lies = gets_up(fight, now)
+    if lies == math.inf or (
+        what == "unknown" and still and now - state.since > LIES and ready
+    ):
         return Plan(
             goal=xy,
             close_enough=ON_HIM,
             finish=True,
             text=f"FINISHING THE BOSS {far:3.0f} away",
         )
-    spots = ways_go(eyes, you)
-    risk, him = danger(fight, spots, now)
+    kind, starts = attack_in(fight, now)
+    throws = kind == "throw"
+    look, step, turns = AHEAD, STEP, (TURN,)
+    if throws and starts < math.inf:
+        look = min(max(AHEAD, starts + THROW_PAST), THROW_AHEAD)
+        if look > 1.0:
+            step, turns = LONG_STEP, (
+                TURN,
+                *(turn for turn in TURNS if turn < look - 0.3),
+            )
+    spots = ways_go(eyes, you, round(look / step), step, turns)
+    risk, him = danger(fight, spots, step, now)
     apart = np.hypot(spots[:, :, 0] - him[:, :, 0], spots[:, :, 1] - him[:, :, 1])
-    shut_in = np.clip(1 - room_left(eyes, spots[-1], him[-1]) / OPEN, 0.0, 1.0)
+    room = THROW_OPEN if throws else OPEN
+    shut_in = np.clip(1 - room_left(eyes, spots[-1], him[-1]) / room, 0.0, 1.0)
     helpless = what == "stuck" and now - state.since < fight["stuck_for"] - AWAY_BEFORE
-    open_ = state.thrown is not None and what != "stuck" or helpless
-    open_ = open_ or what == "unknown" and still
-    if ready and open_:
-        # his hands are empty: at him, wherever he'll be
-        late = np.arange(STEPS)[:, None] * STEP * RUN
+    late = np.arange(len(spots))[:, None] * step * RUN
+    turn = round(TURN / step)
+    if lies is not None:
+        # he'll be up in a moment, and whoever stands by him then is dead (the logs of Dec 26: 3 times, 2.0 s after the
+        # hit): away, then the same again
+        cost = np.clip(CLEAR_OF - apart, 0.0, None).mean(axis=0) / 400 + 0.1 * shut_in
+        text = f"AWAY FROM THE BOSS {far:3.0f} away, he gets up in {lies:.1f} s"
+    elif ready and helpless:
         cost = (np.maximum(apart, STRIKE) + 0.5 * late).min(axis=0) / 400
         cost = cost + np.maximum(apart[-1], STRIKE) / 800
-        text = f"AT THE BOSS {far:3.0f} away, his hands are empty"
+        text = f"AT THE BOSS {far:3.0f} away, he can't get away"
+    elif ready and state.thrown is not None:
+        # his hands are empty: to where he goes for it, not into his way
+        end = np.array(state.thrown[3])
+        ring = np.abs(np.hypot(*(spots - end).transpose(2, 0, 1)) - WAIT)
+        cost = (ring + 0.3 * late).min(axis=0) / 400 + ring[-1] / 400
+        text = f"WAITING FOR THE BOSS {far:3.0f} away, his hands are empty"
     else:
-        near = np.clip((ROOM - apart).mean(axis=0) / ROOM, 0.0, 1.0)
+        want = THROW_ROOM if throws else ROOM
+        near = np.clip((want - apart).mean(axis=0) / ROOM, 0.0, 1.0)
         cost = 0.10 * near + 0.30 * shut_in
         if spot is not None:
             cost = 0.03 * near + 0.1 * shut_in + to_weapon(eyes, spot, spots) / 600
             text = f"TO THE WEAPON FOR THE BOSS {math.dist(spot, you):3.0f} away, he's {far:3.0f}"
         else:
             text = f"ROUND THE BOSS {far:3.0f} away, he {what}"
-        first = np.hypot(spots[TURN, :, 0] - you[0], spots[TURN, :, 1] - you[1])
+        first = np.hypot(spots[turn, :, 0] - you[0], spots[turn, :, 1] - you[1])
         cost = cost + np.where(first < STANDS, STANDING, 0.0)
     cost = cost + DEATH * risk
     if state.last is not None:
-        cost = cost + np.array([0.0 if a == state.last else STAY for a, _ in PAIRS])
+        soon = (
+            throws
+            and starts < THROW_NEAR
+            or (state.thrown is not None and now - state.thrown[0] < THROW_NEAR)
+        )
+        stay = STAY_THROW if soon else STAY
+        stays = [0.0 if a == state.last else stay for a, _ in PAIRS]
+        cost = cost + np.array(stays * len(turns))
     best = int(cost.argmin())
-    state.last = PAIRS[best][0]
+    state.last = PAIRS[best % len(PAIRS)][0]
     keys, right, down = WAYS[state.last]
     # (not a key that pushes at a wall: it may be a door out of the room)
     start = stood(eyes, you)
-    if right and abs(spots[TURN, best, 0] - start[0]) < 2:
+    if right and abs(spots[turn, best, 0] - start[0]) < 2:
         keys = keys - {KEY_A, KEY_D}
-    if down and abs(spots[TURN, best, 1] - start[1]) < 2:
+    if down and abs(spots[turn, best, 1] - start[1]) < 2:
         keys = keys - {KEY_W, KEY_S}
-    ahead = spots[TURN][best]
+    going = right if keys & {KEY_A, KEY_D} else 0, down if keys & {KEY_W, KEY_S} else 0
+    if not any(going):
+        state.pushing = None
+    elif state.pushing is None or state.pushing[2] != going:
+        state.pushing = now, you, going
+    ahead = spots[turn][best]
     if math.dist(ahead, you) < 3:
         ahead = spots[-1][best]
     return Plan(

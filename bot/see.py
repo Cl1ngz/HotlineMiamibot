@@ -12,7 +12,7 @@ from core.memory import X_OFF, Y_OFF, read_double, read_kind, table_cards, where
 from core.path import CELL, HALF, area_of, blocked_cells, cell_of, middle, walk_steps
 from core.scenes import line_key, save_bombs, save_doors, save_see, scene_id
 from core.shelf import Shelf
-from core.stairs import find_car, lit_stairs, stairs_cards
+from core.stairs import find_car, lit_stairs, shut_stairs, stairs_cards
 from core.walls import (
     DOOR_ANGLE,
     GLASS_THIN,
@@ -148,6 +148,9 @@ RUSH_CLEAR = 64
 # 2 0 2 0 and 5 0 5 0 every few frames - a loaded shotgun thrown as "empty", another swapped for a bat with two
 # gunmen 10 away, dead). It goes down a shot at a time: such a read counts only after it held DROP_SURE
 AMMO_DROP = 1
+# a gun just taken: for so long its number may still be the last one's (the logs of Dec 26: a full shotgun taken for the
+# empty one put down there - swapped away at once, right by level 4's boss)
+NUMBER_LATE = 0.5
 DROP_SURE = 1.0
 # a death: hidden at least DEATH_GAP, back at the floor's start. One gunman stood within SEES with a wall line
 # between him and you (no one else could hit you): he shot through it - it's no wall for his eyes (a counter, a
@@ -699,6 +702,7 @@ def see(eyes, now):
                     for card in wide_cards
                     if any(matches(shelf, card, *rule) for rule in game.furniture)
                 ]
+                eyes.stairs_cards = stairs_cards(shelf, wide_cards, game.exits)
                 took["wall search"] = time.perf_counter() - search
             # every wall and sofa once, as (xy, box) - a new floor name = you just came
             walls = real_walls(shelf, records, eyes.box_cards)
@@ -793,8 +797,11 @@ def see(eyes, now):
                 )
                 for box in eyes.bombs
             ]
+            # (solid while anybody's left)
+            shut = shut_stairs(shelf, eyes.stairs_cards, eyes.wall_boxes, game.exits)
             boxes = (
                 [box for xy, box in walls]
+                + (shut if eyes.still else [])
                 + windows
                 + [tuple(box) for box in game.fake_doors.get(scene, [])]
                 + bomb_boxes
@@ -905,7 +912,10 @@ def see(eyes, now):
                 continue
             eyes.exits.append(xy)
         # up or down, when there are two (bot/ways.py)
+        was = eyes.stairs
         eyes.stairs = ways.pick(eyes, lit, now)
+        if eyes.stairs != was:
+            eyes.next_walls = 0  # (lit: not solid any more)
         if eyes.stairs is not None and len(eyes.exits) > 1:
             eyes.came_by = None
         car = find_car(shelf, records, wide_seen["cards"] if wide else shelf.cards)
@@ -1015,6 +1025,14 @@ def see(eyes, now):
         # the links to the ammo can't always be read (None) - keep the last number then. Not for another gun:
         # the last one's number isn't its (the logs: an empty shotgun swapped for an M16, the M16 "empty" too)
         ammo = read_ammo(shelf)
+        if new_gun != old_gun:
+            eyes.gun_at = now
+        if (
+            ammo == 0
+            and now - eyes.gun_at < NUMBER_LATE
+            and arsenal.shots_left(eyes) != 0
+        ):
+            ammo = None  # still the last gun's number
         if ammo is None and game.ammo_watch is not None:
             # ...the place learned while playing (core/ammo_watch.py). It was the wrong one: back to counting
             full = game.names[new_gun].get("ammo")
@@ -1059,6 +1077,7 @@ def see(eyes, now):
             eyes.fell_at = eyes.hidden[card]
     if eyes.still and not still:
         eyes.cleared_at = now  # the last one just died
+        eyes.next_walls = 0  # (the stairs aren't solid any more)
     eyes.still = still
     if len(alive) < len(eyes.enemies):
         eyes.rescan_until = now + RESCAN_FOR

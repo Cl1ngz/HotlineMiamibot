@@ -67,6 +67,9 @@ HURRY, HASTE, SICK = 6.0, 3.0, 1.8
 # by a door with an empty shotgun, "stuck", then a throw at the first one by the door and four dead in 5 s)
 BARE_HANDED, WANTS_MOST = 2.0, 4.0
 BLADES = 3.0  # as many times more, nobody with a gun left and a blade in your hand
+# ...only ones left who never come (sitting, behind a counter): waiting brings nothing (the logs of Dec 26: 10-27 s
+# round the corner from the last one, 11 times)
+NOBODY_COMES = 3.0
 # the plan we're on: another one must be this much better (0.001: to and fro in his look, each way out of it "risk 0.00")
 KEEP = 0.008
 DICE_FOR = 0.6  # s
@@ -470,6 +473,11 @@ def ask(eyes, hands, you, now, state, foresee, toward, calls=False):
         man.kind in ("gun", "dog") or man.waits for man in state.men.values()
     ):
         eager *= BLADES  # nobody shoots: at them
+    elif all(
+        man.kind in ("sit", "idle") or man.waits or man.rooted
+        for man in state.men.values()
+    ):
+        eager *= NOBODY_COMES
     wants = loadout.wants(eyes, you, now, risk=lambda xy: 0.0)[:6]
     weapon = WEAPON
     if hand in (BARE, EMPTY):

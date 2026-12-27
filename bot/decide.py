@@ -273,6 +273,7 @@ NO_PUNCH_NEAR = 320
 # onto the way up by mistake on the way to the car, upstairs "no enemy in sight" till F9). Not a frame of
 # something else between (IDLE_GAP)
 BACK_AFTER = 4.0
+BACK_SURE = 1.5  # ...every floor we know of done: the car would have shown by now
 STAIRS_BACK = 64
 IDLE_GAP = 0.5
 # one behind a door who walks to and fro there: the wait for him began again each time he left the door - so long
@@ -1265,6 +1266,11 @@ def decide(eyes, hands, now):
                 marks.add(key[1])
         for key in set(mark_since) - under_now:
             del mark_since[key]
+        # one we've brought down before: only what did it (the logs of Dec 26: a bat marked too, the bot swung it at
+        # level 4's boss till he had it, twice)
+        known = set(floors["weapons"].get(eyes.scene, []))
+        if known:
+            marks &= known
     elif boss_here:
         mark_since.clear()
     if marks:
@@ -2395,7 +2401,7 @@ def decide(eyes, hands, now):
         if idle["scene"] != eyes.scene or now - idle["last"] > IDLE_GAP:
             idle["since"] = now
         idle["scene"], idle["last"] = eyes.scene, now
-        if now - idle["since"] > BACK_AFTER:
+        if now - idle["since"] > (BACK_SURE if ways.all_done() else BACK_AFTER):
             if math.dist(eyes.stairs, you) < STAIRS_ON and stepped_on != eyes.scene:
                 stepped_on, stepped_at = eyes.scene, now
             return Plan(

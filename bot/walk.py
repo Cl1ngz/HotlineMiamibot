@@ -2,12 +2,13 @@
 # bot/walk.py - the legs: walk to plan.goal along a path, learn what we bump into, find the fake doors
 import math
 
+from core.hands import KEY_A, KEY_D, KEY_S, KEY_W, key_up
 from core.legs import follow_way, hold, keys_toward, next_point, off_the_end, steer
 from core.path import CELL, HALF, blocked_cells, cell_of, fast_way, middle
 from core.scenes import save_doors, save_solid, save_trust
 from core.walls import box_far, by_door_end, can_see, crosses_box, door_at, touches
 
-from . import arsenal, game
+from . import arsenal, bossfight, game
 from .act import USE_LOOK, USE_REACH
 from .config import GRAB_STUCK, MOVED_A_BIT
 
@@ -83,6 +84,17 @@ ARRIVAL_STILL = 1.0
 # (not after one push: a dialogue stops you at a real door too); two bumps closer than DOOR_AGAIN = one try
 DOOR_TRIES = 2
 DOOR_AGAIN = 4
+# the planner's keys (bot/ahead.py), not the path's: this long at something the map doesn't know, you walking free a
+# moment ago = the cell ahead is blocked, for the planner too (it saw a free way there: the logs, 0.8 s pushing S at a
+# box, shot in the back)
+PUSH_AFTER = 0.2
+PUSH_MOVED = 1.0  # px a push gets you when nothing's in the way
+PUSH_ASIDE = 4  # further off the cell's middle: your side catches the one next to it, no telling which
+# ...you walked this lately (a cutscene, a pause holds you whatever the keys)
+PUSH_FREE = 0.5
+# keys down this long and you don't move: let go for a frame and press again (the logs, level 4: A and S down in the
+# game's own table, free that way, 6 s on the spot between moving men)
+TAP_AGAIN = 0.6
 # going straight at a close goal and not moving for BUMP_AFTER: something the walls don't know is in the way
 # (the logs: 2 s holding A at (200, 229), then dead) - learn its cell like a bump, take the path this long
 STRAIGHT_OFF = 1.0
@@ -170,6 +182,53 @@ def not_solid(eyes):
         print(f"\nNOT SOLID: {cell}, you stand on it - forgotten ({eyes.scene})")
 
 
+def cell_ahead(at, way):
+    """The first cell from at (one number, x or y) whose middle you'd have to get to that way (1 or -1)."""
+    if way > 0:
+        return math.floor((at + PUSH_MOVED) / CELL) + 1
+    return math.ceil((at - PUSH_MOVED) / CELL) - 1
+
+
+def pushes(eyes, legs, keys, now):
+    """The planner's keys push at something the map doesn't know (see PUSH_AFTER): its cell learned, like a bump."""
+    you = eyes.you
+    for axis, (less, more) in enumerate(((KEY_A, KEY_D), (KEY_W, KEY_S))):
+        way = (more in keys) - (less in keys)
+        old = legs.pushes.get(axis)
+        if (
+            not way
+            or old is None
+            or old[0] != way
+            or abs(you[axis] - old[1]) > PUSH_MOVED
+        ):
+            legs.pushes[axis] = way, you[axis], now
+            continue
+        if now - old[2] < PUSH_AFTER or old[2] - legs.walked_free > PUSH_FREE:
+            continue
+        cell = [round(you[0] / CELL), round(you[1] / CELL)]
+        aside = you[1 - axis] - cell[1 - axis] * CELL
+        cell[axis] = cell_ahead(you[axis], way)
+        cell = tuple(cell)
+        if (
+            abs(aside) > PUSH_ASIDE
+            or cell in eyes.blocked
+            or cell in legs.learned
+            or any(box_far(middle(cell), box) < CELL for box in eyes.doors)
+        ):
+            continue
+        spot = (eyes.scene, cell)
+        legs.bumps[spot] = legs.bumps.get(spot, 0) + 1
+        many = legs.bumps[spot] >= SOLID_SAVE
+        legs.learned[cell] = now + (SOLID_FOR if many else FORGET_AFTER)
+        if legs.bumps[spot] > SOLID_SAVE and list(cell) not in game.solid.get(
+            eyes.scene, []
+        ):
+            game.solid.setdefault(eyes.scene, []).append(list(cell))
+            save_solid(game.solid)
+            print(f"\nSOLID at {cell} - remembered for this floor ({eyes.scene})")
+        print(f"\nPUSHING at {cell}, nothing there on the map - blocked for now")
+
+
 def walk(plan, eyes, legs, now):
     """The legs: walk to plan.goal - straight when it's close and you can see it, else along the path."""
     you, goal = eyes.you, plan.goal
@@ -193,6 +252,10 @@ def walk(plan, eyes, legs, now):
         or math.dist(you, legs.arrived_from) > MOVED_A_BIT
         or now - legs.arrived_at > SETTLE
     )
+    if bossfight.talks(eyes):
+        settled = False  # (held there, not at a wall: the logs of Dec 26, 3 cells "solid" in the middle of his room)
+    if math.dist(you, legs.still_from) > MOVED_A_BIT:
+        legs.walked_free = now
     if math.dist(you, legs.still_from) > MOVED_A_BIT or not legs.held:
         legs.still_from, legs.still_since = you, now
     frozen = FROZEN_FOR < now - legs.still_since <= WEDGED
@@ -425,6 +488,12 @@ def walk(plan, eyes, legs, now):
             you[0] + (goal[0] - you[0]) / far * CELL,
             you[1] + (goal[1] - you[1]) / far * CELL,
         )
+    # (not by a boss: bot/bossfight.py bumped())
+    pushing = plan.steer and settled and not frozen and not plan.finish
+    if pushing and eyes.boss_floor != eyes.scene:
+        pushes(eyes, legs, keys, now)
+    else:
+        legs.pushes = {}
     if point is None or point == goal or math.dist(you, legs.pushed_from) > MOVED_A_BIT:
         legs.pushed_from, legs.pushed_since = (
             you,
@@ -522,5 +591,11 @@ def walk(plan, eyes, legs, now):
         eyes.out_of_reach.append(plan.grab)
         legs.grab_at, legs.grab_since = None, now
         print(f"\nCAN'T GET the weapon at {plan.grab} - leaving it")
-    legs.held = hold(game.mem, game.mem_rw, keys, legs.held)
+    if keys and now - max(legs.still_since, legs.tapped_at) > TAP_AGAIN:
+        # (hold() presses them again the next frame)
+        legs.tapped_at = now
+        for key in legs.held:
+            key_up(game.mem, game.mem_rw, key)
+    else:
+        legs.held = hold(game.mem, game.mem_rw, keys, legs.held)
     eyes.learned = {cell for cell, until in legs.learned.items() if until > now}

@@ -14,6 +14,11 @@ STAIRS = 0x51  # card +0x10 of the stairs object
 EXITS_FILE = "exits.json"
 OPEN_OFF = 0x90  # card +0x90 says "GO! is on"...
 OPEN = 1  # ...when it holds 1
+# the stairs' box: from this far to this far of their middle along the wall, SIDE to each side of it. Their wall goes on
+# past the ends (looked for PAST them)
+LONG = -28, 25
+SIDE = 8
+PAST = 10
 # folder picture of the car when the game says "run to the car" (0xd7 before)
 CAR_READY = 0xD9
 FLOOR = 0xFFFFFF9C  # floor layer (-100), the car lies on it
@@ -79,6 +84,47 @@ def stairs_cards(mem, cards, kinds=(STAIRS,)):
         except OSError:
             continue  # junk / the floor is loading
     return found
+
+
+def covers(box, walls):
+    """How much of the box is wall."""
+    return sum(
+        max(0, min(box[2], wall[2]) - max(box[0], wall[0]))
+        * max(0, min(box[3], wall[3]) - max(box[1], wall[1]))
+        for wall in walls
+    )
+
+
+def stairs_box(xy, walls):
+    """The box of the stairs at xy: LONG across the gap in the wall they fill, by the walls past their two ends. (The
+    card's own box is often the middle 16 x 16 only.)"""
+    x, y = xy
+    (start, end), side = LONG, SIDE + 2
+    across = (x + start, y - SIDE, x + end, y + SIDE)
+    down = (x - SIDE, y + start, x + SIDE, y + end)
+    by_across = [
+        covers((x + start - PAST, y - side, x + start, y + side), walls),
+        covers((x + end, y - side, x + end + PAST, y + side), walls),
+    ]
+    by_down = [
+        covers((x - side, y + start - PAST, x + side, y + start), walls),
+        covers((x - side, y + end, x + side, y + end + PAST), walls),
+    ]
+    return max((sorted(by_across), across), (sorted(by_down), down))[1]
+
+
+def shut_stairs(mem, cards, walls, kinds=(STAIRS,)):
+    """The boxes of the stairs among cards with no GO! on: solid, like a wall (the logs: 3800 frames of pushing at them,
+    never in; 4 deaths running from men onto the stairs of level 5)"""
+    boxes = set()
+    for card in stairs_cards(mem, cards, kinds):
+        try:
+            if read_kind(mem, card, 0, OPEN_OFF) != OPEN:
+                xy = read_double(mem, card + X_OFF), read_double(mem, card + Y_OFF)
+                boxes.add(stairs_box(xy, walls))
+        except OSError:
+            continue  # junk / the floor is loading
+    return sorted(boxes)
 
 
 def find_car(mem, records, cards):

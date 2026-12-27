@@ -312,6 +312,7 @@ static inline float turned(float a, float b) { /* how far a is from b, -pi to pi
 #define DOG_SPEED 300.0f
 #define HUNT_SEES 280.0f
 #define HIS_REACH 22.0f
+#define FAT_REACH 12.0f /* (51 frames of the logs with the fat one closer than 24: dead in two, at 3 and 21 px) */
 #define SWING 36.0f
 #define THROWS 95.0f
 #define SLIDES 46.0f
@@ -713,7 +714,8 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
             /* (one who never comes, a waiter: each moment in his line counts, he may know already) */
             if ((n->kind == GUN && n->state == CHARGES) || (n->kind == WAITER && (n->state != CALM || w->men[i].roams < 2)) || n->state == RISES) danger = 1;
             float far = sqrtf(far2);
-            if (far < near_by && n->dies_in < 0) near_by = far, nearest = i;
+            /* (standing by the fat one's no good: a shot doesn't stop him) */
+            if (far < near_by && n->dies_in < 0 && !w->men[i].fat) near_by = far, nearest = i;
             if (n->state == RISES) { /* (the bot doesn't fire at one getting up: only at the one he turns into) */
                 n->lined = 0;
                 continue;
@@ -957,7 +959,8 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
             if (n->kind != GUN) {
                 dx = you.x - n->x, dy = you.y - n->y;
                 float near = sqrtf(dx * dx + dy * dy);
-                if (near < HIS_REACH + 6) you.life *= near < HIS_REACH + 1 ? 0.08f : 0.6f;
+                float arm = m->fat ? FAT_REACH : HIS_REACH;
+                if (near < arm + 6) you.life *= near < arm + 1 ? 0.08f : 0.6f;
             }
         }
         if (walked && count < SPOTS && (int)(t / STEP + 0.5f) % 2 == 1) walked[2 * count] = you.x, walked[2 * count + 1] = you.y, count++;

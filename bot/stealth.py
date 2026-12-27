@@ -98,6 +98,10 @@ BLADE_LOST = 0.04
 WAITER = 0.05  # level 7's waiters: better a gun first
 READY_NOW = 0.03  # the swing's ready: stand, running away it falls short
 ARM = 22  # he hits you from here
+# a gunman in line, this close, looking about your way: nobody to sit on now (the logs, level 5: one 47 away, not after
+# you yet - he was by the time you sat)
+SIT_CLEAR = 130
+SIT_SEEN = 1.3  # radians
 ARRIVES = 0.6  # you sit on one and another who's after you gets there before you're up
 QUIET = 4.0  # s without a shot of yours
 # a shot: this risk, this much more for every other one who hears it
@@ -1619,7 +1623,10 @@ def keeps_off(eyes, you, step):
     near = [
         man.xy
         for card, man in state.men.items()
-        if man.line and man.kind != "idle" and math.dist(man.xy, you) < KEEPS_OFF
+        if man.line
+        and man.kind != "idle"
+        and card not in eyes.fat  # (a shot doesn't stop him)
+        and math.dist(man.xy, you) < KEEPS_OFF
     ]
     if not near:
         state.near_since = state.at
@@ -1811,10 +1818,15 @@ def to_goal(eyes, you, automatic):
     if what == "sit on":
         xy = eyes.hidden.get(who, way[-1])
         if math.dist(xy, you) < 40 and any(
-            man.after is not None
-            and man.line
+            man.line
             and man.kind != "idle"
-            and math.dist(man.xy, you) < CHARGES * SIT_ON * TICK
+            and (
+                man.after is not None
+                and math.dist(man.xy, you) < CHARGES * SIT_ON * TICK
+                or man.kind == "gun"
+                and man.off < SIT_SEEN
+                and math.dist(man.xy, you) < SIT_CLEAR
+            )
             for man in state.men.values()
         ):
             state.way = []

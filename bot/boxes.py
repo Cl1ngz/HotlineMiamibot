@@ -106,6 +106,8 @@ class Eyes:
     # the cards of the furniture outside the walls' layer (core/walls.py furniture_boxes) and the cells it takes
     furniture: list = field(default_factory=list)
     furniture_blocked: set = field(default_factory=set)
+    # the stairs' cards (solid while anybody's left: core/stairs.py shut_stairs)
+    stairs_cards: list = field(default_factory=list)
     # {door / pane box: picture} (see.py is_bomb)
     plank_pics: dict = field(default_factory=dict)
     # {box: [card, ...]} of the doors; {box: (hinge, end)} their planks as they stand, {box: angle} (see.py
@@ -187,6 +189,8 @@ class Eyes:
     ammo_live: bool = False
     # since when the ammo reads too low to be true (see.py AMMO_DROP)
     ammo_drop_at: float | None = None
+    # since when the gun in your hand is this one (see.py NUMBER_LATE)
+    gun_at: float = -math.inf
     # the target lies and nobody else stands close: sit on him (see.py EXEC_CLEAR)
     exec_ok: bool = False
     behind_door_at: float = -math.inf
@@ -354,6 +358,11 @@ class Legs:
     # pushing toward the path point: from where and since when
     pushed_from: tuple = (0, 0)
     pushed_since: float = 0
+    # the planner's keys: {0 across / 1 down: (which way, where you were, since when)} (walk.py pushes())
+    pushes: dict = field(default_factory=dict)
+    walked_free: float = -math.inf  # when you moved last
+    # when the keys were let go for a frame (walk.py TAP_AGAIN)
+    tapped_at: float = -math.inf
     # where you stand since when, whatever the keys (not moving at all for long = the game holds you)
     still_from: tuple = (0, 0)
     still_since: float = 0
