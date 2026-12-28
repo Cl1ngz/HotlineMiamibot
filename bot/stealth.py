@@ -102,6 +102,10 @@ ARM = 22  # he hits you from here
 # you yet - he was by the time you sat)
 SIT_CLEAR = 130
 SIT_SEEN = 1.3  # radians
+# px. to_the_tip(): the way goes out this far and back, its end this close to you, or back over the same ground
+OUT_BY = 8
+BY_YOU = 24
+SAME_WAY = 12
 ARRIVES = 0.6  # you sit on one and another who's after you gets there before you're up
 QUIET = 4.0  # s without a shot of yours
 # a shot: this risk, this much more for every other one who hears it
@@ -1737,10 +1741,25 @@ def told(eyes):
     }
 
 
+def to_the_tip(you, way):
+    """A way out into the open and back (a look, a shot, back behind the wall): first only as far as it goes. Its end is
+    by you already - the legs go for the end, so the bot stood there (the logs, level 5: 9 of 10 down, the last one
+    round the corner, "HERE, kills 0.8" for 40 s, 4 tries)."""
+    far = [math.dist(spot, you) for spot in way]
+    tip = max(range(len(way)), key=far.__getitem__, default=0)
+    if far and far[tip] > OUT_BY and far[-1] < far[tip] - OUT_BY:
+        back = way[tip + 1 :]
+        if far[-1] < BY_YOU or any(
+            math.dist(one, other) < SAME_WAY for one in way[: tip - 1] for other in back
+        ):
+            return way[: tip + 1]
+    return way
+
+
 def to_goal(eyes, you, automatic):
     """The Plan on the way we found. None: up and at the one who comes, by the old rules."""
     what, who = state.goal
-    way = ahead_of(you, state.way)
+    way = to_the_tip(you, ahead_of(you, state.way))
     if what == "wait" and (not way or math.dist(way[-1], you) < 6):
         return Plan(
             stand=True, steer=set(), text=f"WAITING, nobody looks here {state.cost:.2f}"

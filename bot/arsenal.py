@@ -44,6 +44,7 @@ WALK_MOST = 40
 LANDS_IN = 2.0
 GONE_BY = 0.35  # the floor's list has lost the gun you took by then
 JUST_CAME = 0.3  # so long after you came to a floor your hand shows what you came with
+NAME_LATE = 4.0  # a floor's name (its walls read) is known by then (the logs: 0.4-2 s after the jump)
 SWAP_SHOWS = 1.0  # the gun pressed for is gone from the floor this soon after the press
 # one of the map not on the floor this long, you this close to its spot: someone took it
 GONE_FOR = 1.0
@@ -478,13 +479,31 @@ def in_hand(eyes, frame, shots):
     eyes.fired_with = 0 if shots is None else max(magazine(frame) - shots, 0)
 
 
-def came_with(eyes):
-    """You've just come to a floor: the gun you came up with has the shots it had below, not a new magazine (the logs: an
-    M16 with 7 counted as 24, five deaths) - and dead, you start with it again."""
-    floor, gun = eyes.had
-    if floor and floor != eyes.scene:
-        eyes.came_with[eyes.scene] = gun
-    in_hand(eyes, None, had_then(eyes, gun_frame(eyes.hand, game.names)))
+def came(eyes, now, again):
+    """You've just come somewhere, its name not known yet: the gun you came with keeps its count. again: maybe only
+    this floor from its start (dead): then with what you came to it with."""
+    frame = gun_frame(eyes.hand, game.names)
+    # (the M16's frame is 0)
+    gun = None if frame is None else (frame, shots_left(eyes))
+    eyes.brought = (now, gun, eyes.fired_with)
+    if again:
+        in_hand(eyes, frame, had_then(eyes, frame))
+        eyes.brought = (*eyes.brought[:2], eyes.fired_with)
+
+
+def came_with(eyes, now):
+    """A new floor's name is known: what you came to it with, for each new try of it - and that's what you have,
+    whatever came() took it for. (The logs of Dec 26 and 27: at each of 200 floor changes a full shotgun counted as
+    empty, an M16 with 5 as full.)"""
+    when, gun, fired_with = eyes.brought
+    if now - when > NAME_LATE:
+        eyes.came_with[eyes.scene] = eyes.had[1]  # (no jump: found by its walls)
+        return
+    eyes.came_with[eyes.scene] = gun
+    frame = gun_frame(eyes.hand, game.names)
+    if gun and gun[0] == frame and gun[1] is not None:
+        # (less the ones shot since you came)
+        in_hand(eyes, frame, max(gun[1] - max(eyes.fired_with - fired_with, 0), 0))
 
 
 def had_then(eyes, frame):

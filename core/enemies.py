@@ -205,10 +205,11 @@ def save_boss_rules(rules):
 # (the gunman lying behind a railing: the logs, a shotgun thrown at him did nothing, no swing reaches him);
 # "no_punch" - fists, a thrown weapon and a door don't hurt him (the dog: the logs, 0 of 6 punches, every swing
 # of a weapon killed); "harmless" - never attacks, but the floor isn't done with him alive (level 7's men eating at
-# the tables); "deaf" - no noise brings him (the standing gunman: 0 of 46 came to a shot), "all_round" - he
-# sees behind him too (the melee patrol, the dog); "fat" - no blade, fist, throw or door does a thing to him, a shot
-# doesn't stop him: he bleeds, comes on and falls 0.7 s later (level 8's big man - he's in "only_shot" too). A new one = his rule there, no new code. "furniture" - things you can't walk through that aren't in the
-# walls' layer (core/walls.py)
+# the tables, the two of level 9 who never move: 22000 frames in the logs, not a step, not a shot); "deaf" - no
+# noise brings him (the standing gunman: 0 of 46 came to a shot), "all_round" - he sees behind him too (the melee
+# patrol, the dog); "fat" - no blade, fist, throw or door does a thing to him, a shot doesn't stop him: he bleeds,
+# comes on and falls 0.7 s later (level 8's big man - he's in "only_shot" too). A new one = his rule there, no new
+# code. "furniture" - things you can't walk through that aren't in the walls' layer (core/walls.py)
 def load_kind_rules(name):
     flat = read_flat(name)
     return [tuple(flat[i : i + 3]) for i in range(0, len(flat) - 2, 3)]

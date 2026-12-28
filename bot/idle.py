@@ -9,8 +9,8 @@
 import math
 from dataclasses import dataclass, field, replace
 
-from core.path import cell_of, middle, steps_map, steps_to
-from core.scenes import save_solid
+from core.path import blocked_cells, cell_of, middle, steps_map, steps_to
+from core.scenes import save_doors, save_solid
 
 from . import ahead, game, stealth
 from .boxes import Plan
@@ -47,6 +47,7 @@ class State:
     since: float = math.inf
     done: tuple = ()  # how many they are, what you hold: something came of it
     tries: int = 0  # what we've done about it here already
+    looked: bool = False  # is there a way to anybody at all? (looked once a spot)
     going: float = -math.inf  # to the closest one till then
     told: str = ""
     told_till: float = -math.inf
@@ -163,9 +164,23 @@ def closest(eyes, blocked=None):
 
 
 def shut_in(eyes, legs):
-    """No way to anybody: because of cells we only bumped into, or learned solid round here? Then they're wrong -
-    forgotten -> True. (the logs: 55 minutes between 7 such cells, level 7's elevator)
+    """No way to anybody: because of a "fake" door, cells we only bumped into, or learned solid round here? Then
+    they're wrong - forgotten -> True. (the logs: 55 minutes between 7 such cells, level 7's elevator)
     """
+    fakes = game.fake_doors.get(eyes.scene, [])
+    behind = set(blocked_cells([tuple(box) for box in fakes]))
+    if fakes and closest(eyes, (eyes.blocked | eyes.learned) - behind):
+        # (the logs, level 8: the front door in doors.json, 70 s in the street)
+        print(f"\nTHE DOORS at {fakes} aren't fake - no other way to anybody")
+        game.fake_doors[eyes.scene] = []
+        save_doors(game.fake_doors)
+        eyes.next_walls = 0
+        legs.learned = {
+            c: until for c, until in legs.learned.items() if c not in behind
+        }
+        eyes.learned = set(legs.learned)
+        legs.next_plan = 0
+        return True
     bumps = {cell for cell, until in legs.learned.items() if until != math.inf}
     if bumps and closest(eyes, eyes.blocked | set(legs.learned) - bumps):
         legs.learned = {c: until for c, until in legs.learned.items() if c not in bumps}
@@ -204,6 +219,15 @@ def go_on(plan, eyes, hands, legs, now):
     stood = now - state.since
     # (bot/ahead.py knows why it stands: every way out is worse - for a while)
     looks = ahead.ready(eyes) and stealth.state.ours
+    if looks and stood >= STOOD and not state.looked:
+        # (waiting is no good shut in: not LOOKS then)
+        state.looked = True
+        if closest(eyes) is None and shut_in(eyes, legs):
+            state.told, state.told_till = (
+                "SHUT IN - forgot what isn't there",
+                now + TOLD,
+            )
+            print(f"\n{state.told}")
     if stood < (LOOKS if looks else STOOD) and now >= state.going:
         return replace(plan, text=state.told) if now < state.told_till else plan
     why = waits_for(eyes, plan)

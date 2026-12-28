@@ -545,6 +545,8 @@ def walk(plan, eyes, legs, now):
             door is not None
             and not wedged
             and not by_door_end(you, door)
+            # (somebody went through it since you came: it opens, just not from here, or not now)
+            and door not in eyes.crossed
             and not any(touches(door, plank) for plank in eyes.one_way)
         ):
             tried = (

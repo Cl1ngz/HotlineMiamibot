@@ -29,9 +29,13 @@ WINDOWS = (0x1B, 0x7E)
 # other levels' glass has other pictures (level 3's yellow walls: the bot hid from gunmen behind them as if they
 # were doors) - but every pane so far is 8 thick, every door 4: a plank this thick is glass, whatever its picture
 GLASS_THIN = (6, 12)
+# ...and one pane of a window is exactly this (every one shot out in the logs, 41 of them)
+PANE = (8, 32)
 # not a door: a hidden plank in a real door's doorway (its card's kind) - it lets you in and never back out (the
-# logs: level 5's and 7's front doors, 101 times in, never out, there the real door doesn't give way)
-ONE_WAY = (0xC7,)
+# logs: level 5's and 7's front doors, 101 times in, never out, there the real door doesn't give way). Lying (-) and
+# standing (|): level 8's front door, pushed from inside twice, went into doors.json - from then on the bot walked
+# about in the street, shut out
+ONE_WAY = (0xC7, 0xC8)
 # a door's card +0x78: the angle its plank is turned from where it lies shut (degrees, counter-clockwise on the
 # screen - the game's way), 0 shut (helpers_for_me/door_angle: shut 0, walked through 132, back 11). The card
 # sits at the hinge. Its box never changes - this does
@@ -325,6 +329,11 @@ def plank_ends(box):
         first = (left, top - GLASS_END, right, top)
         last = (left, bottom, right, bottom + GLASS_END)
     return first, last
+
+
+def is_pane(box):
+    """Is it one real pane, 8 x 32? The other thin "glass" can be a door's plank or a line on the road."""
+    return sorted((box[2] - box[0], box[3] - box[1])) == list(PANE)
 
 
 def ajar_door(pane, doors):

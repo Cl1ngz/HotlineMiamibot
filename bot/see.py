@@ -26,6 +26,7 @@ from core.walls import (
     door_cards,
     door_leaf,
     furniture_boxes,
+    is_pane,
     leaf_near,
     one_way_boxes,
     open_cabins,
@@ -504,7 +505,10 @@ def update_doors(eyes, now, shelf):
         if card in eyes.last_hidden
     ]
     for box in list(fake):
-        if any(crosses_box(a, b, tuple(box)) for a, b in moves):
+        if any(crosses_box(a, b, tuple(box)) for a, b in moves) or (
+            math.dist(eyes.last_you, eyes.you) < THROUGH_STEP
+            and went_through(eyes.last_you, eyes.you, tuple(box))
+        ):
             fake.remove(box)
             save_doors(game.fake_doors)
             eyes.next_walls = 0  # the cells you can't stand in, again
@@ -765,6 +769,11 @@ def see(eyes, now):
                 for pane in panes
                 if pane in before["panes"] or not ajar_door(pane, before["doors"])
             ]
+            # glass shot out isn't read any more, but it still holds you: nobody ever walked through such a hole
+            # (the logs, level 9: 25 s of pushing into them, the way to the ones left "went" through)
+            panes = sorted(
+                set(panes) | {pane for pane in before["panes"] if is_pane(pane)}
+            )
             windows = set_in_walls(panes, [box for xy, box in walls if xy in pieces])
             if len(panes) - len(windows) != loose["count"]:
                 loose["count"] = len(panes) - len(windows)
@@ -962,7 +971,7 @@ def see(eyes, now):
             eyes.restarted_at = now
         # the floor from its start again (after a death): our guns lie elsewhere, the doors are shut, the
         # weapons new (the arrows over them too)
-        arsenal.came_with(eyes)
+        arsenal.came(eyes, now, again)
         arsenal.forget(eyes)
         forget_ammo()
         eyes.came_in, eyes.locked = False, []
@@ -985,7 +994,7 @@ def see(eyes, now):
         # level 4: the boss's floor starts 5 from where the last one's stairs were - its start never kept, two
         # restarts there not seen: the last try's arrows over the new weapons marked a pipe as one for him)
         eyes.start_due = False
-        arsenal.came_with(eyes)
+        arsenal.came_with(eyes, now)
         others = [xy for xy in eyes.starts if math.dist(xy, you) >= START_NEAR]
         eyes.starts = others[-STARTS_KEPT + 1 :] + [you]
     eyes.you_moved = math.dist(you, eyes.you) > STEP
@@ -1067,7 +1076,9 @@ def see(eyes, now):
             # shot too - it only makes it sooner). Worth less than any melee weapon now (the logs: an M16 with
             # "0/24" on screen carried as loaded, guns and bats lying about)
             eyes.ammo = 0
-    eyes.had = (eyes.scene, new_gun and (new_gun, arsenal.shots_left(eyes)))
+    # (the M16's frame is 0)
+    gun = None if new_gun is None else (new_gun, arsenal.shots_left(eyes))
+    eyes.had = (eyes.scene, gun)
     # still = enemies RIGHT NOW (a body drops out at once); someone dropped out -> rescan the shelf for a moment
     alive = [card for card in eyes.enemies if is_enemy(shelf, card, game.rules)]
     still = harmless_last(alive, shelf)

@@ -312,7 +312,6 @@ static inline float turned(float a, float b) { /* how far a is from b, -pi to pi
 #define DOG_SPEED 300.0f
 #define HUNT_SEES 280.0f
 #define HIS_REACH 22.0f
-#define FAT_REACH 12.0f /* (51 frames of the logs with the fat one closer than 24: dead in two, at 3 and 21 px) */
 #define SWING 36.0f
 #define THROWS 95.0f
 #define SLIDES 46.0f
@@ -351,6 +350,7 @@ typedef struct {
     float x, y, vx, vy, life, ready, can_take, busy;
     int hand, shots, kills, took, hits;
     float swings;
+    int missed; /* who this swing missed */
     float gap;
     const float *sure;
     uint32_t open;
@@ -366,6 +366,13 @@ static inline float gets_you(const Bullet *b, float x, float y) {
     float p = to > from ? (to - from) / (2 * wide) : 0;
     if (b->pellets > 1) p = 1 - powf(1 - p, b->pellets);
     return p > 0.97f ? 0.97f : p;
+}
+
+/* how long you sit on him, from the press on (the logs, 263 times): a blade takes longer than fists and boots - one of two
+ * who walk behind each other 190 px apart was there as it ended (level 1, 7 deaths) */
+static inline float sits_for(int blade, float u) {
+    if (blade) return u < 0.2f ? 0.75f : u < 0.95f ? 0.93f : 1.2f;
+    return u < 0.64f ? 0.72f : u < 0.82f ? 0.97f : 1.21f;
 }
 
 /* how long after your shot he starts to come (the logs: 3 of 4 within 0.1 s) */
@@ -584,7 +591,7 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
                         field = field_to(w, cell_at(w, n->x, n->y));
                     if (phase == SIT && far < 28 * 28) {
                         /* (you sit ON him, wherever you pressed) */
-                        you.busy = 0.45f + 0.55f * roll(&d);
+                        you.busy = sits_for(you.hand == KNIFE, roll(&d));
                         target_down = p->who, you.x = n->x, you.y = n->y;
                         gx = you.x, gy = you.y, straight = 1;
                         you.vx = you.vy = 0;
@@ -762,12 +769,13 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
                     value -= CALL_COSTS;
                     noise(w, &you, now, &d);
                 }
-            } else if (hit_at >= 0 && (you.ready <= 0 || (you.swings > 0 && you.hits < 2)) && (you.hand == BARE || you.hand == KNIFE)) {
+            } else if (hit_at >= 0 && (you.ready <= 0 || (you.swings > 0 && you.hits < 2 && hit_at != you.missed)) && (you.hand == BARE || you.hand == KNIFE)) {
                 /* (one swing's good for two, the second as late as it lasts) */
                 Now *n = now + hit_at;
-                if (you.ready <= 0) you.ready = you.gap, you.swings = 0.13f, you.hits = 0;
+                if (you.ready <= 0) you.ready = you.gap, you.swings = 0.13f, you.hits = 0, you.missed = -1;
                 you.hits++;
-                if (roll(&d) < (you.hand == KNIFE ? 0.95f : 0.9f)) {
+                /* (the logs, at one who runs at you: fists 55 of 58, a blade 96 of 97) */
+                if (roll(&d) < (you.hand == KNIFE ? 0.985f : 0.95f)) {
                     if (you.hand == KNIFE || n->kind == SITTER) {
                         n->state = DEAD;
                         you.kills++;
@@ -778,7 +786,8 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
                         if (n->kind == GUN) n->kind = BLADE; /* (his gun falls) */
                     }
                     n->near_line = 0;
-                }
+                } else
+                    you.missed = hit_at;
             }
             if (phase != THROW && phase != SIT && throw_at >= 0 && you.can_take <= 0 && you.ready <= 0 && lands_on < 0) {
                 lands = near_throw / 600.0f + 0.05f, lands_on = throw_at, hits = 0.76f;
@@ -959,8 +968,7 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
             if (n->kind != GUN) {
                 dx = you.x - n->x, dy = you.y - n->y;
                 float near = sqrtf(dx * dx + dy * dy);
-                float arm = m->fat ? FAT_REACH : HIS_REACH;
-                if (near < arm + 6) you.life *= near < arm + 1 ? 0.08f : 0.6f;
+                if (near < HIS_REACH + 6) you.life *= near < HIS_REACH + 1 ? 0.08f : 0.6f;
             }
         }
         if (walked && count < SPOTS && (int)(t / STEP + 0.5f) % 2 == 1) walked[2 * count] = you.x, walked[2 * count + 1] = you.y, count++;

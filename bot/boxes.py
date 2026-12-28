@@ -161,6 +161,8 @@ class Eyes:
     # the floor and the gun (frame, its shots) of the last frame, and the gun you came to each floor with: a restart gives it back
     had: tuple = ("", None)
     came_with: dict = field(default_factory=dict)
+    # when you came somewhere last, the gun you had then, fired_with then (bot/arsenal.py came)
+    brought: tuple = (-math.inf, None, 0)
     shot_at: float = (
         -math.inf
     )  # when your gun fired last (they hear it), and where you stood
