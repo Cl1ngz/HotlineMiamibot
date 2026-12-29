@@ -5,6 +5,8 @@
 # Dead for sure: others who were alive are still there (a menu, a title card, another floor: their cards are gone) and
 # your body lies about, AFTER s after you were gone - no body found (a third of the deaths): SURE_AFTER. You sat on one:
 # longer, an execution hides you too and shows the same body. A wrong R does nothing: 8 presses of 8 while alive.
+# The last one died with you (nobody of them is there any more): your body tells, or the floor's walls still there after
+# GONE_LONG (the logs: 14, 23 and 230 s with no R, till the player pressed it).
 import math
 from dataclasses import dataclass, field
 
@@ -12,6 +14,7 @@ from core.enemies import is_enemy
 from core.hands import KEY_R, key_down, key_up
 from core.memory import X_OFF, Y_OFF, read_double, read_kind, read_u32
 from core.shelf import Shelf
+from core.walls import real_walls
 
 from . import game
 from .config import AUTO_RESTART
@@ -21,6 +24,7 @@ SURE_AFTER = 2.0
 # ...after SPACE: 1.3 s at most, a boss 3.2 s
 SAT_AFTER = 2.0
 BOSS_AFTER = 4.0
+GONE_LONG = 6.0
 HOLD = 0.1  # s: R down
 AGAIN = (
     1.0  # s: ...and again, till the floor is back (0.33 s after the press, 390 of 391)
@@ -40,6 +44,7 @@ class State:
     left: bool = False  # you stood by a way out
     sat_till: float = -math.inf  # you may have sat on one till then
     boss: bool = False
+    walls: set = field(default_factory=set)  # the floor's
     pressed_at: float = -math.inf
     up_at: float | None = None
 
@@ -50,9 +55,12 @@ state = State()
 def remember(eyes, hands):
     """You're gone since this frame: how was it? (before pause() forgets the floor)"""
     ways = [xy for xy in (eyes.stairs, eyes.car) if xy is not None]
-    state.seen_at, state.you, state.men = eyes.you_seen_at, eyes.you, list(eyes.still)
+    state.seen_at, state.you = eyes.you_seen_at, eyes.you
+    # (all of them down, and the police got you)
+    state.men = list(eyes.still) or [*eyes.given_up, *eyes.police]
     state.left = any(math.dist(xy, eyes.you) < EXIT_NEAR for xy in ways)
     state.boss = eyes.boss_floor == eyes.scene
+    state.walls = set(eyes.wall_boxes)
     state.sat_till = hands.mounted_until
 
 
@@ -78,15 +86,28 @@ def body(shelf):
 def dead(now, shelf=None):
     """(see the top)"""
     gone = now - state.seen_at
-    if state.left or not state.men or gone < AFTER:
+    if gone < AFTER:
         return False
+    if state.left:
+        # (the police got you by the stairs)
+        return gone >= GONE_LONG and body(shelf or Shelf(game.mem))
     if state.sat_till > state.seen_at:
         if gone < (BOSS_AFTER if state.boss else SAT_AFTER):
             return False
     shelf = shelf or Shelf(game.mem)
-    if not any(is_enemy(shelf, card, game.rules) for card in state.men):
+    rules = [*game.rules, *game.police]
+    if any(is_enemy(shelf, card, rules) for card in state.men):
+        return gone >= SURE_AFTER or body(shelf)
+    if gone < (BOSS_AFTER if state.boss else SURE_AFTER):
         return False
-    return gone >= SURE_AFTER or body(shelf)
+    # (nobody left as you went: a cutscene, maybe - only the body tells)
+    return body(shelf) or bool(state.men) and gone >= GONE_LONG and floor_there(shelf)
+
+
+def floor_there(shelf):
+    """Are this floor's walls still in the memory (no title card, no other floor)?"""
+    there = {box for _, box in real_walls(shelf, shelf.records, shelf.cards)}
+    return bool(state.walls) and len(state.walls & there) > 0.8 * len(state.walls)
 
 
 def release(now):

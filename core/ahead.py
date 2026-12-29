@@ -67,6 +67,9 @@ class Man(Structure):
         ("each", c_float),
         ("comes", c_float),
         ("notices", c_float),
+        ("host", c_float),
+        ("duds", POINTER(c_float)),
+        ("nduds", c_int32),
     ]
 
 
@@ -94,6 +97,8 @@ class World(Structure):
         ("nwalls", c_int32),
         ("doors", POINTER(c_float)),
         ("ndoors", c_int32),
+        ("screens", POINTER(c_float)),
+        ("nscreens", c_int32),
         ("x", c_float),
         ("y", c_float),
         ("vx", c_float),
@@ -113,6 +118,7 @@ class World(Structure):
         ("kill_worth", c_float),
         ("weapon_worth", c_float),
         ("second_worth", c_float),
+        ("round_worth", c_float),
         ("seed", c_uint32),
         ("key", c_uint32),
         ("floor", c_uint32),
@@ -139,7 +145,7 @@ class Plan(Structure):
     ]
 
 
-SPOT, SPOTS, RULES = 1 / 15, 21, 82  # (as in core/ahead.c)
+SPOT, SPOTS, RULES = 1 / 15, 21, 84  # (as in core/ahead.c)
 
 
 def build():

@@ -15,6 +15,7 @@ from .memory import (
     read_kind,
     save_address,
     table_records,
+    read_u32,
 )
 
 # Size of one table record
@@ -205,21 +206,26 @@ def save_boss_rules(rules):
 # (the gunman lying behind a railing: the logs, a shotgun thrown at him did nothing, no swing reaches him);
 # "no_punch" - fists, a thrown weapon and a door don't hurt him (the dog: the logs, 0 of 6 punches, every swing
 # of a weapon killed); "harmless" - never attacks, but the floor isn't done with him alive (level 7's men eating at
-# the tables, the two of level 9 who never move: 22000 frames in the logs, not a step, not a shot); "deaf" - no
-# noise brings him (the standing gunman: 0 of 46 came to a shot), "all_round" - he sees behind him too (the melee
-# patrol, the dog); "fat" - no blade, fist, throw or door does a thing to him, a shot doesn't stop him: he bleeds,
-# comes on and falls 0.7 s later (level 8's big man - he's in "only_shot" too). A new one = his rule there, no new
-# code. "furniture" - things you can't walk through that aren't in the walls' layer (core/walls.py)
+# the tables. Not those on a chair or a sofa, layer 0xa6: 36 times in the logs one got up with an M16, with you 40-160
+# px away in his line for a second); "deaf" - no noise brings him (the standing gunman: 0 of 46 came to a shot),
+# "all_round" - his card doesn't say where he looks, he may see you from anywhere (the standing gunman), "says_look" -
+# it does, also of one who only stands (core/facing.py); "fat" - no blade, fist, throw or door does a thing to him, a
+# shot doesn't stop him: he bleeds, comes on and falls 0.7 s later (level 8's big man - he's in "only_shot" too). A
+# new one = his rule there, no new code. "furniture" - things you can't walk through that aren't in the walls' layer
+# (core/walls.py)
+# The raid at the end of level 10 (bot/raid.py): "given_up" - who's left turns into this, stands there, needn't die;
+# "police" - nothing kills them; "lasers" - their sniper's, touched by it you're dead
 def load_kind_rules(name):
     flat = read_flat(name)
     return [tuple(flat[i : i + 3]) for i in range(0, len(flat) - 2, 3)]
 
 
-def load_notices():
-    """{kind (+0x10): how likely one look of his, you in it, is enough} of the calm ones (addresses.json "notices", %)."""
+def load_numbers(name):
+    """{kind (+0x10): a number} of addresses.json: "notices" (%: how likely one look of a calm one's, you in it, is
+    enough), "lasers" (s: a sniper's laser to and fro), "hosts" (px: bot/ahead.py)."""
     with open(ADDRESS_FILE) as f:
-        told = json.load(f).get("notices", {})
-    return {int(kind, 16): part / 100 for kind, part in told.items()}
+        told = json.load(f).get(name, {})
+    return {int(kind, 16): number for kind, number in told.items()}
 
 
 def matches(mem, record, where, offset, value):
@@ -241,6 +247,21 @@ def is_ghost(record, folder):
     """Is the card at record a freed one? folder = its first 4 bytes."""
     far = folder - record
     return folder == 0 or (abs(far) < GHOST_NEAR and far % RECORD == 0)
+
+
+def raid_cards(mem, cards, police, lasers):
+    """The cards among these that are police or a sniper's laser."""
+    kinds = {value for where, offset, value in police} | set(lasers)
+    found = []
+    for card in cards if kinds else ():
+        try:
+            if read_kind(mem, card, 0, 0x10) in kinds and not is_ghost(
+                card, read_u32(mem, card)
+            ):
+                found.append(card)
+        except OSError:
+            continue
+    return found
 
 
 def is_enemy(mem, record, rules):

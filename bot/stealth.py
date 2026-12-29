@@ -19,7 +19,7 @@ from core.danger import SEES, cuts, line_rows, sees
 from core.facing import apart
 from core.path import CELL, cell_of, find_path, middle, steps_map
 from core.walls import pane_lines
-from core.weapons import gun_range
+from core.weapons import gun_frame, gun_range
 
 from . import ahead, arsenal, game, loadout, patrol
 from .act import MUZZLE, SHELL_FAR
@@ -31,17 +31,19 @@ TICK = 0.1  # a cell of running takes this
 AHEAD = 32  # ticks
 PLAN_EVERY = 0.12  # look for the best way again this often
 
-# --- what he sees: the half in front of him (and a bit: where he looks is read every frame, we're a frame late), as
-# far as CALM_FAR, a dog DOG_FAR, one who knows of you as far as nothing's between. The ones who see all round:
-# addresses.json "all_round". And you right by him whichever way he looks
-CONE = math.radians(98)
+# --- what he sees: CONE to each side of his look, BESIDE that much of it as far as straight to his side, BEHIND him
+# that much (4 logs, a free line, up to 170 px: a melee patrol noticed the bot 1.5 times a second in front of him, 0.07
+# past 60 degrees), as far as CALM_FAR, a dog DOG_FAR, one who knows of you as far as nothing's between. The ones whose
+# card doesn't say where they look: addresses.json "all_round". And you right by him whichever way he looks
+CONE = math.radians(60)
+BESIDE, BEHIND = 0.2, 0.05
 NARROW, SURELY = (
     math.radians(70),
     200,
 )  # surely in his look: so far to the side, so far away
 # (the logs of Dec 25: from 220-300 px 5 of 240 saw the bot)
 CALM_FAR, DOG_FAR = 230, 440
-NEARBY = 40
+NEARBY = 25
 HALF = 6  # px to either side of a cell's middle: you may be there
 ASIDE = 0.4
 UNSEEN = 3.0  # you in his look this long and he didn't mind: he looks the other way
@@ -83,8 +85,9 @@ BUSY = 3  # ticks: a blade's swing
 SWUNG_BY, SWUNG = 100, 0.4  # ...another one this close meanwhile, and you in his look
 GUESSED_BY, GUESSED = 150, 0.05
 SIT_ON = 10  # an execution
-# a sitter gets up only with you in his line (28 times in 302 s): what a tick of it costs, right by him more
-SITS_BY, SITS_UP, SITS_UP_NEAR = 60, 0.002, 0.008
+# a sitter gets up only when he sees you (4 logs: closer than 120 px 25 times in 45 s, to 200 px 13 in 50 s): what a
+# tick of it costs, right by him more
+SITS_BY, SITS_UP, SITS_UP_NEAR = 120, 0.003, 0.008
 TAKE = 4  # his weapon taken instead
 FIGHT = 130  # one who runs at you, this close: meet him
 HITS_AT = 30  # he hits you from about 20
@@ -118,6 +121,7 @@ COMES_BY, HEARING = ((100, 0.13), (150, 0.18), (300, 0.33)), 1.5
 # wait at our corner (the logs: 19 of them fell for one death of ours, going in to them 10). CALLS from one spot,
 # not with less than CALL_LEAST rounds
 CALL_AFTER, CALLS, CALL_LEAST, CALL_RISK, CALL_AGAIN = 4.0, 3, 3, 0.03, 1.0
+FEW_SHELLS = 8
 KEEPS_OFF = 48  # px: a loaded gun, one this close - no step nearer: a bullet's born 20 px in front of you, into nobody
 STEP_BACK, NEAR_FOR = 20, 0.8
 SWING_FOR = 0.13  # s: a swing hits so long
@@ -203,7 +207,8 @@ class Man:
     other: float = 0.0  # ...where he looks then
     seen: float = 0.0  # you've been in his look this long
     stared: float = 0.0  # ...right in it, close (see UNSEEN)
-    line: bool = False  # nothing between you
+    line: bool = False  # nothing between you: you can hit him
+    open: bool = False  # ...and he sees you too (core/walls.py ROOM)
     after: float | None = None  # after you since then
     calm_at: float = 0.0  # walks like before since then
     was: tuple | None = None  # where he saw you last
@@ -359,12 +364,13 @@ def watch(eyes, now):
                 patrol.learn(eyes, man)
         far = math.dist(xy, you)
         to_you = math.atan2(you[1] - xy[1], you[0] - xy[0])
-        had = man.line, man.after is not None
+        had = man.open, man.after is not None
         man.line = far < SEES and sees(xy, you, eyes.line_rows)
+        man.open = man.line and sees(xy, you, eyes.screen_rows)
         off = 0.0 if man.look is None else apart(man.look, to_you)
         all_round = man.cone >= math.pi
         if (
-            man.line
+            man.open
             and NEARBY < far < SURELY
             and off < NARROW
             and not on_guard(man)
@@ -389,14 +395,14 @@ def watch(eyes, now):
             off = apart(man.look, to_you)
         # (he stands, his card doesn't say where he looks: he may look at you)
         blind = man.look is None or not man.known and man.speed <= WALKED
-        if man.line and (far < man.sees and (off < man.cone or blind) or far < NEARBY):
+        if man.open and (far < man.sees and (off < man.cone or blind) or far < NEARBY):
             man.seen += dt
         else:
             man.seen = max(0.0, man.seen - 2 * dt)
         notice(eyes, card, man, before, off, now)
-        if man.line and man.after is not None and had != (True, True):
+        if man.open and man.after is not None and had != (True, True):
             state.hurry = True  # (he sees you, he's after you, a moment ago not both: another plan, now)
-        if man.line and man.after is not None:
+        if man.open and man.after is not None:
             man.was, man.about = you, 16
     state.men = men
     if shot:
@@ -499,20 +505,22 @@ def notice(eyes, card, man, before, off, now):
     """Has he just noticed you (or a noise), has he given up?"""
     # (the game's own number tells at his first step, his steps 0.1-0.2 s later)
     pace = eyes.speeds.get(card, 0.0)
-    runs = max(man.speed, pace) > RUNS
+    # (it says he walks: he does, however his steps look in a slow frame or two - the logs: 330 of 1300 "noticed" the
+    # bot so, 100 of them dogs on their round, and from then on every way was "risk 0.99")
+    runs = not WALKED < pace < RUNS and max(man.speed, pace) > RUNS
     # (his steps are the last 0.1 s of him: one who walked and stopped to look at you still "walked", seen 0.12 s late)
     still = max(man.speed, pace) < WALKED or card in eyes.speeds and pace < 1
     turned = (
         man.known
         and before is not None
-        and man.line
+        and man.open
         and still
         and off < 0.2
         and apart(man.look, before) > 0.3
         and man.seen > 0.2
     )
     # (closer than 80 px they don't face you at once: 10 degrees a frame, on the spot - two looks of that will do)
-    if man.known and man.line and still and not man.wrong:
+    if man.known and man.open and still and not man.wrong:
         if off < man.off - 0.1:
             man.turning += 1
         elif off > man.off + 0.02:
@@ -524,7 +532,7 @@ def notice(eyes, card, man, before, off, now):
     right_at = (
         man.known
         and before is not None
-        and man.line
+        and man.open
         and still
         and not man.wrong
         and off < 0.05 < apart(man.look, before)
@@ -539,7 +547,7 @@ def notice(eyes, card, man, before, off, now):
     if runs or turned:
         if man.after is None:
             man.was, man.about = eyes.you, 16
-            if man.heard is not None and not man.line and now - man.heard < 2 * HEARING:
+            if man.heard is not None and not man.open and now - man.heard < 2 * HEARING:
                 # a noise: he goes to a spot round the one you made it at
                 man.was, man.about = man.heard_at, 64
         if man.after is None:
@@ -553,18 +561,18 @@ def notice(eyes, card, man, before, off, now):
         man.after = man.was = man.turned_to = None
     elif man.after is not None:
         near = math.dist(man.xy, eyes.you) < SLOWS or man.speed > WALKED
-        if man.line and off < 0.5 and man.kind == "gun" and near:
+        if man.open and off < 0.5 and man.kind == "gun" and near:
             man.calm_at = math.inf  # he stands and shoots
         elif man.calm_at == math.inf:
             man.calm_at = now
         wait = CALMS if man.speed > WALKED else FORGETS
-        if WALKED < pace < RUNS and not man.line:
+        if WALKED < pace < RUNS and not man.open:
             wait = STROLLS  # his round again
         elif (
-            pace < 1 and card in eyes.looks and man.line and off > 0.5 and not man.wrong
+            pace < 1 and card in eyes.looks and man.open and off > 0.5 and not man.wrong
         ):
             wait = ALARM  # he could see you and looks elsewhere (one who came for you would turn: the log of Dec 25)
-        elif pace < 1 and card in eyes.looks and (not man.line or not near):
+        elif pace < 1 and card in eyes.looks and (not man.open or not near):
             wait = STANDS  # at the end of his way, looking round
         if now - man.calm_at > wait:
             man.after = man.was = None
@@ -600,7 +608,7 @@ def attacked(eyes, you):
         for man in state.men.values()
     )
     return close and not any(
-        man.after is not None and man.line and man.kind == "gun"
+        man.after is not None and man.open and man.kind == "gun"
         for man in state.men.values()
     )
 
@@ -776,6 +784,8 @@ def ready_floor(eyes):
     """state.floor for this floor's cells, the views thrown away when a door moved."""
     blocked = eyes.blocked | eyes.learned
     key = (eyes.scene, len(blocked), hash(frozenset(blocked)), eyes.area)
+    if state.floor is not None and state.floor.screens is not eyes.screen_rows:
+        state.floor = None
     if state.floor is None or state.floor.key != key:
         # (a bomb takes walls away too, and moves the floor's edge)
         same = (
@@ -787,6 +797,7 @@ def ready_floor(eyes):
         state.floor.key = key
         state.floor.lines = list(eyes.sight_lines)
         state.floor.rows = line_rows(eyes.sight_lines)
+        state.floor.screens = eyes.screen_rows
         if not same:
             state.views = {}
         state.looks = {}
@@ -810,14 +821,15 @@ def ready_floor(eyes):
     return state.floor
 
 
-def view_from(floor, xy):
-    """view() past the walls from there, kept (to 8 px)."""
-    key = (round(xy[0] / 8), round(xy[1] / 8))
+def view_from(floor, xy, his=False):
+    """view() past the walls from there, kept (to 8 px). his: his eyes', a bit less of it by the walls' ends."""
+    key = (round(xy[0] / 8), round(xy[1] / 8), his)
     seen = state.views.get(key)
     if seen is None:
         if len(state.views) > 4000:
             state.views.clear()
-        seen = state.views[key] = view((key[0] * 8, key[1] * 8), floor.rows, floor)
+        rows = floor.screens if his else floor.rows
+        seen = state.views[key] = view((key[0] * 8, key[1] * 8), rows, floor)
     return seen
 
 
@@ -850,28 +862,33 @@ def behind_planks(floor, xy, seen, how):
     return out
 
 
-def look_from(floor, xy, look, cone=CONE, walks=False, reach=SEES):
-    """How much one at xy who looks that way (None: we don't know) sees of each cell up to reach, 0 to 1, the doors as
-    they stand. walks: he won't be exactly there - the cells beside those too, ASIDE."""
+def look_from(floor, xy, look, cone=CONE, walks=False, reach=SEES, bullets=False):
+    """How much one at xy who looks that way (None: we don't know) sees of each cell up to reach, 0 to 1. walks: he
+    won't be exactly there - the cells beside those too, ASIDE. bullets: past walls and shut doors only, as they fly.
+    """
     turn = None if look is None else round(look / (math.pi / 12)) % 24
     if cone >= math.pi:
         turn = None
-    key = (round(xy[0] / 8), round(xy[1] / 8), turn, round(cone * 20), walks, reach)
+    key = (
+        *(round(xy[0] / 8), round(xy[1] / 8), turn),
+        *(round(cone * 20), walks, reach, bullets),
+    )
     mask = state.looks.get(key)
     if mask is not None:
         return mask
     if len(state.looks) > 6000:
         state.looks.clear()
-    seen = view_from(floor, xy)[0].copy()
+    seen = view_from(floor, xy, his=not bullets)[0].copy()
     gx, gy = floor.X - xy[0], floor.Y - xy[1]
     far = np.hypot(gx, gy)
     seen &= far < reach
-    if turn is not None:
-        ux, uy = math.cos(turn * math.pi / 12), math.sin(turn * math.pi / 12)
-        seen &= (gx * ux + gy * uy > far * math.cos(cone)) | (far < NEARBY)
-    if len(floor.planks):
+    if bullets and len(floor.planks):
         seen &= ~behind_planks(floor, xy, seen & ~floor.doorway, np.all)
     much = seen.astype(np.float32)
+    if turn is not None:
+        front = gx * math.cos(turn * math.pi / 12) + gy * math.sin(turn * math.pi / 12)
+        much[(front <= far * math.cos(cone)) & (far >= NEARBY)] *= BESIDE
+        much[(front <= 0) & (far >= NEARBY)] *= BEHIND / BESIDE
     if walks:
         wide = np.zeros((floor.h + 2, floor.w + 2), dtype=np.float32)
         wide[1:-1, 1:-1] = much
@@ -889,9 +906,9 @@ def foresee(eyes, man, ticks):
     man.guessed = False
     if man.after is not None:
         goal = man.was or eyes.you
-        if man.line and man.kind == "gun" and man.speed < WALKED:
+        if man.open and man.kind == "gun" and man.speed < WALKED:
             return [(xy, look)] * ticks
-        speed = CHARGES if man.line else COMES
+        speed = CHARGES if man.open else COMES
         way = find_path(xy, goal, eyes.blocked, area=eyes.area)[1:] + [goal]
         return along(xy, way, speed, ticks, look)
     if man.speed < WALKED and not paced(man):
@@ -1046,7 +1063,7 @@ def stand_cost(floor, paths, masks, weights, card, spot, helpless=False, swung=F
             continue
         man, weight = state.men[other], weights[other]
         level = 1 if on_guard(man) else 0
-        if tick <= 2 and man.line:
+        if tick <= 2 and man.open:
             level = max(level, int(man.seen / TICK))
         speed = (CHARGES if man.kind != "dog" else DOG_SPEED) * TICK
         for t in range(tick, tick + ticks):
@@ -1150,7 +1167,7 @@ def search(eyes, hands, you, now, automatic=False):
         watched.append((looks, after))
     seen_for = max(
         (
-            AHEAD * TICK if on_guard(man) and man.line else man.seen
+            AHEAD * TICK if on_guard(man) and man.open else man.seen
             for man in state.men.values()
             if man.kind in ("gun", "dog")
         ),
@@ -1553,9 +1570,12 @@ def plan(eyes, hands, you, now, automatic=False):
 def may_call(eyes, now):
     """Rounds enough for a shot at nobody, and not just had one?"""
     left = arsenal.shots_left(eyes)
+    full = arsenal.magazine(gun_frame(eyes.hand, game.names))
     return (
         state.calls < CALLS
         and (left is None or left >= CALL_LEAST)
+        # (a gun of few shells: only a full one - three of six into the air, level 7's hall: nobody there comes)
+        and (left is None or full > FEW_SHELLS or left >= full)
         and now - eyes.shot_at > CALL_AGAIN
         # (somebody comes already, or stands in line: the shot's for him)
         and not any(
@@ -1609,7 +1629,7 @@ def one_close(you):
 
 def under_fire():
     """Does one who's after you see you?"""
-    return any(man.after is not None and man.line for man in state.men.values())
+    return any(man.after is not None and man.open for man in state.men.values())
 
 
 def swinging(eyes, hands, you, now):
@@ -1837,7 +1857,7 @@ def to_goal(eyes, you, automatic):
     if what == "sit on":
         xy = eyes.hidden.get(who, way[-1])
         if math.dist(xy, you) < 40 and any(
-            man.line
+            (man.open or man.line and man.after is not None)
             and man.kind != "idle"
             and (
                 man.after is not None

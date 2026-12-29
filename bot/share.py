@@ -54,6 +54,8 @@ def share(plan, eyes, legs):
         "counted": arsenal.shots_left(eyes),
         "ammo_note": game.ammo_watch.note if game.ammo_watch is not None else "",
         "guns": arsenal.told(eyes),
+        # your shots don't get to the target from here (bot/duds.py)
+        "dud": bool(eyes.dud),
         # is the number their looks are read from right (core/facing.py)
         "facing": facing.told(),
         # how long the look-ahead thinks: ms a plan, how many tries (0-3), on how many cores

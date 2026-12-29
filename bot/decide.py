@@ -26,6 +26,7 @@ from . import (
     game,
     loadout,
     peek,
+    raid,
     stealth,
     ways,
 )
@@ -1340,6 +1341,17 @@ def decide(eyes, hands, now):
         breach.state.phase = ""
     stealth.watch(eyes, now)
     eyes.wanted = None
+    # the police: out of here (nothing else on this floor matters any more)
+    raid.watch(eyes, now)
+    step = raid.plan(eyes, hands, you, now)
+    if step is not None:
+        if (
+            eyes.stairs is not None
+            and math.dist(eyes.stairs, you) < STAIRS_ON
+            and stepped_on != eyes.scene
+        ):
+            stepped_on, stepped_at = eyes.scene, now
+        return step
     # one without a gun close by, or running at you: him first, no corners
     rushed = any(
         card not in eyes.shooters

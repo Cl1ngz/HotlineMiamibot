@@ -11,7 +11,7 @@ from core.enemies import (
     find_me_card,
     load_boss_rules,
     load_kind_rules,
-    load_notices,
+    load_numbers,
     load_rules,
 )
 from core.hands import find_button, find_look
@@ -52,6 +52,13 @@ deaf = []
 all_round = []
 roams = []
 furniture = []
+# ...of the ones who gave up when the police came, of the police - and {kind of a sniper's laser: seconds it takes to
+# and fro} (addresses.json "given_up", "police", "lasers")
+given_up = []
+police = []
+lasers = {}
+# {kind of the one who gets up when you come this close, and all the waiters draw: px} (addresses.json "hosts")
+hosts = {}
 # weapon frame -> {"name": ..., "kind": ...}
 names = None
 # floor name -> [x, y] of the spot to walk to (tools/scene_tool.py)
@@ -86,7 +93,7 @@ ammo_watch = None
 
 def load():
     """Attach to the game and read the files - once, at the start."""
-    global mem, mem_rw, rules, bosses, only_shot, no_punch, fat, notices, harmless, deaf, all_round, roams, furniture, names, scenes, fake_doors, trust_full, solid, seethrough, boss_floors, bombs, exits, outs, stairs_to, turns, watch, ammo_watch
+    global mem, mem_rw, rules, bosses, only_shot, no_punch, fat, notices, harmless, deaf, all_round, roams, furniture, given_up, police, lasers, hosts, names, scenes, fake_doors, trust_full, solid, seethrough, boss_floors, bombs, exits, outs, stairs_to, turns, watch, ammo_watch
     mem, regions, _static_regions = attach()
     mem_rw = open_rw()
     rules = load_rules()
@@ -94,12 +101,16 @@ def load():
     only_shot = load_kind_rules("only_shot")
     no_punch = load_kind_rules("no_punch")
     fat = load_kind_rules("fat")
-    notices = load_notices()
+    notices = {k: part / 100 for k, part in load_numbers("notices").items()}
     harmless = load_kind_rules("harmless")
     deaf = load_kind_rules("deaf")
     all_round = load_kind_rules("all_round")
     roams = load_kind_rules("roams")
     furniture = load_kind_rules("furniture")
+    given_up = load_kind_rules("given_up")
+    police = load_kind_rules("police")
+    lasers = load_numbers("lasers")
+    hosts = load_numbers("hosts")
     names = load_names()
     scenes = load_scenes()
     fake_doors = load_doors()

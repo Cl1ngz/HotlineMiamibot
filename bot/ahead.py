@@ -44,12 +44,14 @@ from core.ahead import (
 from core.path import CELL, cell_of
 from core.weapons import gun_frame, held_rank, pictures
 
-from . import arsenal, game, loadout, peek
+from . import arsenal, duds, game, loadout, peek
 from .act import AUTO_GAP, READY, READY_UNKNOWN, gun_gap
 from .config import EMPTY_HANDS, LOOK_AHEAD
 
 WALKED = 30  # px/s: he walks (slower: he stands)
 SLOWS = 90  # px: one with a gun who sees you runs at you till he's this close
+# s: one without a gun who saw you runs by then (the logs: the fat man stood 40-70 px away in a free line for seconds)
+COMES_IN = 0.3
 ROAMS = 60  # px/s: one who walks about, when he walks
 # how likely one on his round turns where we don't expect it, a second: never seen going this way / seen
 TURNS_NEW, TURNS = 0.1, 0.05
@@ -97,6 +99,11 @@ FIRED = (
 )
 LOOK = 0.05
 SLIDES_FOR = 0.33  # s: one who fell slides away from you, 46 px
+# rounds enough: they kill (at 45-110 px) as many as are left - the ones in a gun on the floor count half, a quarter
+# of an M16's for each gunman who comes out of his room
+LYING_ABOUT, IN_HIS_HANDS, HIS_ROUNDS = 0.5, 0.25, 24
+SHOWN_IN = 0.22  # s after the press your hand shows the new weapon at the latest
+SWUNG_FROM = 44  # px: ...swings at him from here (its SWING, he moves)
 BY_IT = 28  # px: by him, by the weapon - core/ahead.c takes it, sits on him from there
 # the fat man (addresses.json "fat") falls a round's 1.6 s after it at the latest: older ones missed
 BLED_MOST = 2.4
@@ -161,7 +168,8 @@ def ready(eyes):
 
 
 def floor_tables(eyes):
-    """(the blocked cells, the walls' lines, the shut doors) for C - again only when something moved."""
+    """(the blocked cells, the walls' lines, the shut doors, what hides you from them) for C - again only when something
+    moved."""
     blocked = eyes.blocked | eyes.learned
     # (a shut door gives way, to you and to them: not a wall - the logs of Dec 25: at a door, he comes to the other side
     # of it, "risk 0.00", the door swings open)
@@ -171,7 +179,9 @@ def floor_tables(eyes):
     shut = [tuple(box) for box in [*(eyes.shut or []), *eyes.closed]]
     shut.sort(key=lambda box: math.dist(box[:2], eyes.you))
     shut = sorted(shut[:32])
+    screens = eyes.screens
     key = (eyes.scene, eyes.area, frozenset(blocked), tuple(lines), tuple(shut))
+    key += (tuple(screens),)
     if key[:3] != kept.key[:3]:
         kept.floor += 1
     if key != kept.key:
@@ -193,6 +203,8 @@ def floor_tables(eyes):
             ahead.walls_table(lines),
             len(lines),
             np.array(doors, dtype=np.float32).reshape(-1, 4),
+            ahead.walls_table(screens),
+            len(screens),
         )
     return kept.tables
 
@@ -233,7 +245,12 @@ def weapon_of(frame, shots):
     return BARE, 0, 0.35, SWING
 
 
-def in_hand(eyes):
+def in_hand(eyes, now=None):
+    if eyes.coming_up is not None and now is not None:
+        # (just pressed for it, the hand doesn't show it yet: a plan for the club, and it's an M16 you hold)
+        frame, shots, before, when = eyes.coming_up
+        if eyes.hand == before and now - when < SHOWN_IN:
+            return weapon_of(frame, shots)
     if eyes.hand in EMPTY_HANDS:
         return BARE, 0, 0.35, SWING
     if eyes.gun:
@@ -245,6 +262,22 @@ def in_hand(eyes):
     if eyes.held_item is not None:
         return weapon_of(eyes.held_item, None)  # (mid-swing)
     return BARE, 0, 0.35, SWING
+
+
+def rounds_short(eyes, state, hand, shots, sure):
+    """How much of a kill a round is worth: nothing with enough of them for all who are left, as much as it does from up
+    close with hardly any left."""
+    men = sum(man.kind != "idle" for man in state.men.values())
+    if hand != LOADED or not men:
+        return 0.0
+    kills = (shots or 0) * sure[1]
+    for item in arsenal.items(eyes):
+        if item.gun and not item.empty:
+            _, many, _, its = weapon_of(item.frame, item.shots)
+            kills += LYING_ABOUT * many * its[1]
+    guns = sum(man.kind == "gun" and not man.waits for man in state.men.values())
+    kills += guns * IN_HIS_HANDS * HIS_ROUNDS * ROUND[1]
+    return sure[1] * max(0.0, 1 - kills / men)
 
 
 def bleed(eyes, card, far, now):
@@ -267,7 +300,9 @@ def men_of(eyes, state, foresee, you, now, ticks):
         for card in eyes.down_since
         if card in eyes.hidden and math.dist(eyes.hidden[card], you) < 300
     ][:4]
-    men, keep = (ahead.Man * max(1, len(cards) + len(lying)))(), []
+    hosts = [card for card in eyes.hosts if math.dist(eyes.harmless[card], you) < FAR]
+    many = len(cards) + len(lying) + len(hosts)
+    men, keep = (ahead.Man * max(1, many))(), []
     for i, card in enumerate(cards):
         man, one = state.men[card], men[i]
         one.x, one.y = man.xy
@@ -278,18 +313,22 @@ def men_of(eyes, state, foresee, you, now, ticks):
         # (he runs a way of his, the game's own speed of him 0: he hunts, and may well pass by without seeing you)
         still = eyes.speeds.get(card, WALKED) < 1
         hunts = man.speed > WALKED and still
-        # (nor does he see you when he only stands there, looking your way from afar: bot/stealth.py ALARM_FAR)
+        # (nor does he see you when he only stands there, looking your way from afar: bot/stealth.py ALARM_FAR. One
+        # without a gun comes at once if he does)
         stands = (
-            man.kind == "gun"
-            and man.speed < WALKED
+            man.speed < WALKED
             and still
             and man.turned_to is None
-            and math.dist(man.xy, you) > SLOWS
+            and (
+                math.dist(man.xy, you) > SLOWS
+                if man.kind == "gun"
+                else man.kind == "blade" and man.seen > COMES_IN
+            )
         )
         one.state = (
             CALM
             if not after
-            else CHARGES if man.line and not hunts and not stands else HUNTS
+            else CHARGES if man.open and not hunts and not stands else HUNTS
         )
         if man.waits:
             # (nothing brings him, his gun once out stays out - away, only a shot of yours that he sees gets it out)
@@ -304,7 +343,7 @@ def men_of(eyes, state, foresee, you, now, ticks):
         one.seen = man.seen
         one.notices = eyes.notices.get(card, NOTICES[man.kind])
         # (at the end of his way, looking round. The game's own speed of him is 0 on his way too: his steps tell)
-        there = after and (not man.line or stands) and man.speed < WALKED
+        there = after and (not man.open or stands) and man.speed < WALKED
         one.to_x, one.to_y = man.xy if there else man.was or you
         if not after and man.heard is not None:
             one.to_x, one.to_y = man.heard_at
@@ -316,6 +355,11 @@ def men_of(eyes, state, foresee, you, now, ticks):
         one.comes = man.comes
         one.by_blade = card not in eyes.only_shot
         one.by_fist = card not in eyes.only_shot and man.kind != "dog"
+        lines = duds.known(eyes, man.xy, now)
+        if lines:
+            table = np.array(lines, dtype=np.float32)
+            keep.append(table)
+            one.duds, one.nduds = ahead.floats(table), len(table)
         # (the fat one: not by the count of the hits, he bleeds)
         if card in eyes.fat:
             one.fat = 1
@@ -350,7 +394,7 @@ def men_of(eyes, state, foresee, you, now, ticks):
         if man.rooted:
             # he never comes: out of your line he only waits for you, his look on the way you went
             on_to_you = man.after is not None
-            one.kind, one.state = WAITER, CHARGES if on_to_you and man.line else CALM
+            one.kind, one.state = WAITER, CHARGES if on_to_you and man.open else CALM
             one.cone = math.pi if on_to_you else one.cone
     for i, card in enumerate(lying, len(cards)):
         one = men[i]
@@ -358,7 +402,12 @@ def men_of(eyes, state, foresee, you, now, ticks):
         one.kind, one.state = NOBODY, DOWN
         one.lies = max(0.0, now - eyes.down_since[card])
         one.bullet, one.cone, one.heard = 960, math.pi, -1.0
-    return men, cards + lying, keep
+    for one, card in zip(men[many - len(hosts) : many], hosts):
+        # (level 7: you this close to the man at the table - he gets up, and all the waiters draw)
+        one.x, one.y = eyes.harmless[card]
+        one.kind, one.state, one.host = NOBODY, CALM, eyes.hosts[card]
+        one.bullet, one.cone, one.heard = 960, math.pi, -1.0
+    return men, cards + lying + hosts, keep
 
 
 def rests_at(eyes, card, now):
@@ -386,7 +435,7 @@ def watch(eyes, state, you, now):
         if card in eyes.hidden
     }
     for card, man in state.men.items():
-        if (man.kind != "gun" and not man.waits) or not man.line:
+        if (man.kind != "gun" and not man.waits) or not man.open:
             continue
         if man.after is None and not man.armed:
             continue
@@ -433,9 +482,12 @@ def answer(eyes, now, wait=False):
     if what != GO:
         # up to him, up to it: what comes after that's another plan. (Not there in it yet: all of it - a way that first goes
         # round, further from it, was cut to where you stand: the logs, "WAITING a moment" for 10-30 s, 9 times)
-        there = min(range(len(way)), key=lambda i: math.dist(way[i], (x, y)))
-        if math.dist(way[there], (x, y)) < BY_IT:
-            way = way[: there + 1]
+        # ...a swing reaches him sooner: what comes after it is the way back (the simulator: in the door, a step in and
+        # a step back for a second, the other gunman looking on)
+        far = [math.dist(spot, (x, y)) for spot in way]
+        if min(far) < (SWUNG_FROM if what == HIT else BY_IT):
+            enough = SWUNG_FROM if what == HIT else min(far)
+            way = way[: next(i for i, one in enumerate(far) if one <= enough) + 1]
     kept.told = {"value": row.value, "risk": row.risk, "kills": row.kills}
     text = f"risk {row.risk:.2f}, kills {row.kills:.1f}"
     return when, row.risk, (WHAT[what], who), way, text, mode
@@ -463,9 +515,9 @@ def work(world, table, _alive):
 def ask(eyes, hands, you, now, state, foresee, toward, calls=False):
     """Look for the best plan. toward: the table of the cells' steps to what we want next. calls: may it be a shot to call
     them?"""
-    blocked, walls, nwalls, doors = floor_tables(eyes)
+    blocked, walls, nwalls, doors, screens, nscreens = floor_tables(eyes)
     men, cards, keep = men_of(eyes, state, foresee, you, now, 30)
-    hand, shots, gap, sure = in_hand(eyes)
+    hand, shots, gap, sure = in_hand(eyes, now)
     waited = max(0.0, now - state.waits)
     long = (HASTE - 1) * HURRY
     eager = min(HASTE, 1 + waited / HURRY) + max(0.0, waited - long) / SICK
@@ -498,6 +550,8 @@ def ask(eyes, hands, you, now, state, foresee, toward, calls=False):
         nwalls=nwalls,
         doors=ahead.floats(doors),
         ndoors=len(doors),
+        screens=ahead.floats(screens),
+        nscreens=nscreens,
         x=you[0],
         y=you[1],
         vx=peek.state.speed[0],
@@ -517,6 +571,7 @@ def ask(eyes, hands, you, now, state, foresee, toward, calls=False):
         kill_worth=KILL * eager,
         weapon_worth=weapon,
         second_worth=SECOND * eager,
+        round_worth=rounds_short(eyes, state, hand, shots, sure) * KILL * eager,
         # (the same dice for a while: other ones each time, and the best of ten equal ways is another one each time)
         seed=int(now / DICE_FOR) * 7919 % 2**31,
         key=kept.number,

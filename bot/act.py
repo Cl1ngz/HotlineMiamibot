@@ -2,7 +2,7 @@
 # bot/act.py - the buttons: aim, swing, SPACE, the right button, clicking dialogues away
 import math
 
-from core.danger import SEES, sees
+from core.danger import sees
 from core.hands import (
     KEY_SPACE,
     key_down,
@@ -68,14 +68,20 @@ RELEASE_GAP = (
 # an automatic with the button held fires every 0.067 s, clicked every 0.10-0.13 at best (the logs: 557 and 1300 gaps
 # between two rounds of an M16) - at one who shoots back, one with a pipe 70 px away that's the
 # difference (the simulator: two rounds in 0.3 s, dead). Not its last SPRAY_LEFT rounds (each
-# one counts), let go when it fired nothing for SPRAY_DRY, or nobody asked for it for SPRAY_LOST (your card's hidden a
-# frame at each shot)
+# one counts), let go when its first round isn't out SPRAY_DRY after the press (the logs: 623 presses, 0.07 s after at
+# the latest), or nobody asked for it for SPRAY_LOST (your card's hidden a frame at each shot)
 SPRAY_LEFT = 3
-SPRAY_DRY = 0.3
+SPRAY_DRY = 0.15
+# ...once it fires, this long without a round: they're told by one frame each, some go unseen. That's no empty gun yet,
+# the next press tells (the logs: 31 M16s with 15-23 rounds in them taken for empty right after a burst, thrown away)
+SPRAY_ENDS = 0.3
 SPRAY_LOST = 0.07
 AUTO_GAP = 0.2  # a gun ready again this soon is an automatic
 EXECUTE_REACH = 30  # SPACE works only when you stand ON him (the game took it at 28-32)
 MOUNTED_FOR = 2.0  # after SPACE you sit on him, your card is hidden, LMB finishes him - 2 s is enough
+# any other gun: from here at most, like bot/ahead.py plays it (the logs, level 7: out of the elevator at two men 520
+# away, 10-16 rounds each time you came, one of them down - the gun empty when they came: 8 of 13 tries dead there)
+LONG_SHOT = 420
 SHELL_FAR = 210  # a shotgun at a gunman: from here at most (13 of 18 died 200-250 away, the rest came)
 # press this early against one who comes nearer (the swing's there 2-3 frames after the press, and lasts 0.13 s)
 SWING_LEAD = 0.06
@@ -151,6 +157,10 @@ EXEC_EVERY = 0.1
 # using a thing (the arrow): tap LMB from this close (the TV stops you ~20 from its middle), this often
 USE_REACH = 24
 USE_EVERY = 0.3
+# ...with a loaded gun each one's a shot: this long, the first press does it (the logs, level 7's elevator: the next
+# floor 0.5-1.5 s after it, up to 21 rounds of an M16 into its button meanwhile). An automatic only tapped
+USE_SHOT_EVERY = 1.3
+USE_TAP = 0.06
 USE_LEFT = 3  # empty hands and this many LMB taps did nothing -> try the right button (a thing to TAKE)
 NEW_USE = 20  # the goal moved this far: a new thing to use (the arrow bobs ~3)
 # the crosshair goes on the thing to use only this close - from afar the bot's writes and the game's mouse took
@@ -239,7 +249,7 @@ def spray(hands, eyes, now):
     """The button's down on an automatic: keep it so."""
     if hands.spray_kept is None:
         press_left(game.mem, game.mem_rw)
-        hands.spray_shot = now
+        hands.spray_shot = hands.spray_from = now
         hands.release_at = hands.rest_hand = None
         hands.hit_who = eyes.target
     elif eyes.shot_at > hands.spray_shot:
@@ -254,7 +264,9 @@ def spray(hands, eyes, now):
 def spray_over(hands, now):
     """Let go of it."""
     release_left(game.mem, game.mem_rw)
-    if now - hands.spray_shot > SPRAY_DRY:
+    if hands.spray_shot > hands.spray_from:
+        hands.dry_presses = 0
+    elif now - hands.spray_from > SPRAY_DRY:
         hands.dry_presses += 1
         hands.next_swing = now + RELEASE_GAP
     hands.spray_kept = None
@@ -302,7 +314,7 @@ def reach_of(eyes):
         if eyes.target in eyes.shooters or eyes.target in eyes.sitters:
             # one with a gun: shoot as far as he shoots you (the logs: a shotgun walked at a Gun 7 guy 249 -> 213 away
             # to get him within reach, an M16 into a hall of five - shot both times). Pellets spread: SHELL_FAR
-            reach = max(reach, SHELL_FAR if reach < GUN_RANGE else SEES)
+            reach = max(reach, SHELL_FAR if reach < GUN_RANGE else LONG_SHOT)
         if reach < GUN_RANGE and eyes.target not in eyes.shooters:
             # a shotgun at one without a gun: not from afar - he can't hurt you from there, a miss costs a shell and the
             # pump. One who runs at you: from where there's time for a second shell (the logs: a shell from 45-110 px
@@ -427,6 +439,16 @@ def throw_shown(hands, eyes, now):
             print(f"\nTHROW: none {rested:.2f} s after a swing, waits {lock:.2f} s")
 
 
+def pressed(eyes, item, now):
+    """The right button went down, this Item in reach (None: none): a gun for one of its own kind, and the hand won't
+    show the swap - bot/arsenal.py swapped_same."""
+    if item is None:
+        eyes.pressed_for = None
+        return
+    at = eyes.floor_raw.get((*item.xy, item.frame)) or item.xy
+    eyes.pressed_for = (*at, item.frame, now, arsenal.shots_left(eyes), eyes.shot_at)
+
+
 def swap_shown(hands, eyes):
     """Another weapon in your hand since the last grab press: one more swap there (see arsenal.py SWAPS_MOST)."""
     if hands.swap_press is None or eyes.hand == hands.swap_press[1]:
@@ -438,10 +460,11 @@ def swap_shown(hands, eyes):
 
 def let_go(hands, now):
     """Let go of every button whose time is up."""
-    if hands.spray_kept is not None and (
-        now - hands.spray_kept > SPRAY_LOST or now - hands.spray_shot > SPRAY_DRY
-    ):
-        spray_over(hands, now)
+    if hands.spray_kept is not None:
+        fires = hands.spray_shot > hands.spray_from
+        dry = now - hands.spray_shot > (SPRAY_ENDS if fires else SPRAY_DRY)
+        if dry or now - hands.spray_kept > SPRAY_LOST:
+            spray_over(hands, now)
     if hands.release_at is not None and now >= hands.release_at:
         release_left(game.mem, game.mem_rw)
         hands.release_at = None
@@ -564,6 +587,7 @@ def act(plan, eyes, hands, now):
                 )
             )
             and not plan.cease
+            and not eyes.dud
             and not (eyes.gun and sets_off(eyes, aim))
             and (plan.force or not held_for_graze(hands, eyes, aim, now))
             and not settling(hands, eyes, far, now)
@@ -605,10 +629,9 @@ def act(plan, eyes, hands, now):
         hands.swap_press = (
             None if eyes.hand in EMPTY_HANDS else (plan.grab, eyes.hand)
         )
-        # (a gun for one of its own kind: the hand won't show the swap - bot/arsenal.py swapped_same)
-        raw = None if first is None else eyes.floor_raw.get((*first.xy, first.frame))
-        eyes.pressed_for = (
-            None if first is None else (*(raw or first.xy), first.frame, now)
+        pressed(eyes, first, now)
+        eyes.coming_up = (
+            None if first is None else (first.frame, first.shots, eyes.hand, now)
         )
     # the swap came and you're off the old weapon (it lies where you pressed): a throw now throws, no need to
     # wait out GRAB_COOLDOWN (the logs: a golf club for the M16, the throw at a shotgun guy 69 away held up,
@@ -654,6 +677,11 @@ def act(plan, eyes, hands, now):
             eyes.hand,
             rested if now < hands.ready_at else None,
         )
+        # (a gun on the floor just in reach: it takes that one - an empty M16 "thrown", the full one in your hand taken
+        # for empty and thrown next)
+        near = arsenal.takes(eyes, eyes.you, arsenal.TAKE_REACH + GRAB_SAME)
+        pressed(eyes, near, now)
+    loaded = eyes.gun and eyes.ammo != 0
     if plan.use:
         if math.dist(plan.goal, eyes.you) <= USE_LOOK:
             # the crosshair on it - a throw flies there
@@ -682,8 +710,10 @@ def act(plan, eyes, hands, now):
             else:
                 # the TV, the round thing, the briefcase into the dumpster, a dialogue
                 click(hands, now)
+                if loaded and gun_gap(eyes) < AUTO_GAP:
+                    hands.release_at = now + USE_TAP
             hands.use_taps += 1
-            hands.next_swing = now + USE_EVERY
+            hands.next_swing = now + (USE_SHOT_EVERY if loaded else USE_EVERY)
     else:
         hands.use_goal = None
     if plan.finish:
@@ -715,7 +745,6 @@ def act(plan, eyes, hands, now):
         math.dist(xy, hands.still_spots.get(card, xy)) > MOVED_A_BIT
         for card, xy in eyes.hidden.items()
     )
-    loaded = eyes.gun and eyes.ammo != 0
     if not wants_to_walk or someone_moved:
         # start counting again from here
         hands.still_at, hands.still_spots, hands.still_since = (

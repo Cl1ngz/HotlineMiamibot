@@ -51,7 +51,10 @@ from core.enemies import (
     find_me_card,
     is_enemy,
     is_ghost,
+    load_kind_rules,
+    load_numbers,
     load_rules,
+    raid_cards,
     matches,
     shelf_cards,
 )
@@ -77,6 +80,7 @@ from core.walls import (
     box_far,
     box_lines,
     can_see,
+    crosses_box,
     door_boxes,
     read_box,
     real_walls,
@@ -239,6 +243,8 @@ mem = game
 hands.find_look(mem, find_aim(mem))
 hands.find_button(mem)
 rules = load_rules()
+# level 10's police and their sniper's laser (bot/raid.py)
+police, lasers = load_kind_rules("police"), load_numbers("lasers")
 names = load_names()
 exits = load_exits()  # the ways out besides the stairs (core/stairs.py EXITS_FILE)
 # the red arrow over what to take / use (the marked weapon after level 4's cutscene): all memory once (~0.5 s),
@@ -526,6 +532,19 @@ def odd_things(mem, cards, known):
     return {name: sorted(b) for name, b in kinds.items() if len(b) <= THINGS_MOST}
 
 
+def raider(card, you):
+    """One line about a policeman or the sniper's laser, or None: gone."""
+    try:
+        xy = xy_of(card)
+        kind, pic = read_kind(mem, card, 0, 0x10), read_kind(mem, card, 0, 0xA0)
+    except OSError:
+        return None
+    who, turn = "LASER " if kind in lasers else "POLICE", read_angle(mem, card)
+    turned = "" if turn is None else f"  turn {turn:.0f}"
+    where = f"({xy[0]:6.1f},{xy[1]:6.1f}) far {math.dist(xy, you):3.0f}"
+    return f"{who} {card:#x} {where}  +0x10 {kind:#x}  +0xA0 {pic:#x}{turned}"
+
+
 def bot_guns(bot):
     """The bot's map of the weapons (bot/arsenal.py): where, how many shots, what each is worth."""
     told = []
@@ -533,6 +552,12 @@ def bot_guns(bot):
         left = "" if shots is None else f" {shots} left"
         told.append(f"{weapon_name(frame)} ({x},{y}){left} = {worth:g}")
     return ", ".join(told) or "none"
+
+
+def shut_doors():
+    """The doors of the bot's map it doesn't take for open."""
+    opened = {tuple(box) for box in last_crossed}
+    return [box for box in bot_doors if box not in opened]
 
 
 def describe(card, you, look, lines, table):
@@ -551,6 +576,10 @@ def describe(card, you, look, lines, table):
     if is_ghost(card, read_u32(mem, card)):
         who = "ghost"  # left from an earlier level (core/enemies.py)
     see = "yes" if can_see(you, xy, lines) else "no "
+    if see == "yes" and any(crosses_box(you, xy, box) for box in shut_doors()):
+        # (a shut door between: "yes" here made it look like nobody sees through a doorway - the bot of Dec 28 walked by
+        # open ones like that)
+        see = "door"
     # the bot's own sight model: does it think he sees you (with the doors and glass it knows)?
     see += " bot=sees" if card in bot_sees else ""
     aimed = "  <- LOOK" if look is not None and math.dist(look, xy) < LOOK_NEAR else ""
@@ -597,6 +626,7 @@ next_scan = next_map = next_beat = next_dead = 0
 last_sample = None  # --changes
 last_bot = ""  # the bot's last status, without its numbers
 far_cards = set()  # enemies found past the usual shelf (see WIDE)
+raiders = []  # the police and the laser
 far_items = []  # weapons and goals found there (see bot/see.py far_items)
 far_stairs = []  # and the stairs (see bot/see.py far_stairs)
 lit_before = {}  # {card: +0x90} at the last WIDE look (see LIT_MOST)
@@ -613,9 +643,11 @@ last_facing = ["", -math.inf]  # what the bot says of its reading the looks, whe
 last_try = ""  # how the bot's last try of a floor ended (bot/passing.py)
 # the last error in the bot's code told, how many there were then
 last_error = (None, 0)
+last_dud = False
 last_note = ""  # how the bot's search for the ammo went last (core/ammo_watch.py)
 last_marks = []  # the bot's marked kinds of weapon last told (a boss's floor)
 last_crossed = []  # the doors the bot thinks stand open last told
+bot_doors = []  # ...and all of them on this floor
 bot_sees = set()  # the enemies the bot thinks see you (its sight model), this sample
 bot_map_time = 0  # the bot's last floor written (bot/share.py share_map)
 exit_changed = -math.inf  # when the stairs or the car last went on / off
@@ -690,6 +722,9 @@ try:
                     ]
                 )
                 candidates += [c for c in far_cards if c not in set(candidates)]
+                raiders[:] = raid_cards(
+                    mem, dict.fromkeys([*shelf, *wide_last]), police, lasers
+                )
                 if "enemies" in what and you is not None:
                     known = set(candidates)
                     there = set()
@@ -931,6 +966,7 @@ try:
         bot_map = read_bot_map(bot_map_time)
         if bot_map is not None:
             bot_map_time = bot_map["time"]
+            bot_doors[:] = [tuple(round(v) for v in box) for box in bot_map["doors"]]
             events.append(
                 f"bot map: floor {bot_map['scene']}, {len(bot_map['walls'])} boxes, {len(bot_map['doors'])} doors, "
                 f"{len(bot_map['windows'])} glass, {len(bot_map['fake'])} fake doors, "
@@ -1005,6 +1041,12 @@ try:
         if told_try and told_try != last_try:
             last_try = told_try
             events.append(f"bot try: {last_try}")
+        if bool(bot.get("dud")) != last_dud:
+            last_dud = not last_dud
+            if last_dud:
+                events.append(
+                    "bot holds its fire: from here the shots don't get to him"
+                )
         if bot.get("ammo_note") and bot["ammo_note"] != last_note:
             last_note = bot["ammo_note"]
             events.append(f"bot ammo search: {last_note}")
@@ -1161,6 +1203,7 @@ try:
                         alive_pic[card] = read_u32(mem, card + 0xA0)
                     if "enemies" in what and (args.bodies or line.startswith("ENEMY")):
                         details.append(line)
+                details += [line for c in raiders if (line := raider(c, you))]
                 for card in now_alive.keys() - alive.keys():
                     events.append(
                         f"an enemy appeared: {card:#x} at {spot(now_alive[card])}"

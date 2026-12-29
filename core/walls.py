@@ -31,6 +31,8 @@ WINDOWS = (0x1B, 0x7E)
 GLASS_THIN = (6, 12)
 # ...and one pane of a window is exactly this (every one shot out in the logs, 41 of them)
 PANE = (8, 32)
+# a window in an outer wall (kinds 0xa and 0xb): the light, bullets and a sniper's laser come in through it
+OUTER = (10, 32)
 # not a door: a hidden plank in a real door's doorway (its card's kind) - it lets you in and never back out (the
 # logs: level 5's and 7's front doors, 101 times in, never out, there the real door doesn't give way). Lying (-) and
 # standing (|): level 8's front door, pushed from inside twice, went into doors.json - from then on the bot walked
@@ -111,10 +113,23 @@ def wall_lines(walls):
 LINE_PAST = 1
 THICK = 12
 SHORT = 24  # a box shorter than this both ways is a thing in the room, not a wall
+# They don't see you past a wall's end closer than ROOM px to their look (4 logs, the calm ones' looks in your way: 8
+# noticed you in 109 s past a wall that close, 420 in 330 s with nothing near it. And shot dead: 1 time in 50 s, 90 in
+# 155 s). An open doorway hides nothing, a shut door all
+ROOM = 5
 # ...an end with another wall piece this close past half the thickness (a corner: one lying, one standing) goes on
 # half the thickness further: the two middle lines end 3-4 apart there and a slanted look slips between them (the
 # logs, level 4: two M16 guys "seen" through the corner of the corridor's wall, the knife thrown into the wall)
 CORNER_NEAR = 1
+
+
+def own_spot(xy, box):
+    """Is it a piece of a wall - its box starts at its own x, y (see wall_pieces)? A window in an outer wall sticks out
+    by 2 px, to any side: a wall to them all the same (4 logs: 144 s right in the look of men behind one, never noticed,
+    16 s before gunmen after the bot, never shot. Left out, the bot hid from them and shot at them, level 10: "risk
+    0.99" for minutes with nobody in sight)."""
+    off = max(abs(box[0] - xy[0]), abs(box[1] - xy[1]))
+    return off < 1 or off < 3 and is_outer(box)
 
 
 def box_lines(walls):
@@ -127,9 +142,7 @@ def box_lines(walls):
     pieces = [
         box
         for xy, box in walls
-        if abs(box[0] - xy[0]) < 1
-        and abs(box[1] - xy[1]) < 1
-        and max(box[2] - box[0], box[3] - box[1]) >= SHORT
+        if own_spot(xy, box) and max(box[2] - box[0], box[3] - box[1]) >= SHORT
     ]
 
     def past(end, half, box):
@@ -142,7 +155,7 @@ def box_lines(walls):
         return LINE_PAST
 
     for xy, (left, top, right, bottom) in walls:
-        if abs(left - xy[0]) >= 1 or abs(top - xy[1]) >= 1:
+        if not own_spot(xy, (left, top, right, bottom)):
             continue  # a sofa, a bed (see wall_pieces) - you see over it
         if max(right - left, bottom - top) < SHORT:
             continue  # a small box (a table, a stool) - no wall
@@ -175,23 +188,37 @@ def box_lines(walls):
     return lines
 
 
+def screens(boxes):
+    """[line] nobody of them sees or shoots across: these walls (shot_boxes) ROOM px thicker all round, each as the two
+    diagonals of its box. (The shut doors come on top, see bot/see.py update_doors.)"""
+    out = []
+    for box in boxes:
+        left, top, right, bottom = box
+        if min(right - left, bottom - top) > THICK:
+            # (an elevator's cabin: you may be in it)
+            out += box_lines([((left, top), box)])
+            continue
+        left, top, right, bottom = left - ROOM, top - ROOM, right + ROOM, bottom + ROOM
+        out += [((left, top), (right, bottom)), ((left, bottom), (right, top))]
+    return out
+
+
 def shot_boxes(walls):
     """The boxes of the wall pieces box_lines() makes lines of - what stops a shot (it flies over a sofa)."""
     return [
         box
         for xy, box in walls
-        if abs(box[0] - xy[0]) < 1
-        and abs(box[1] - xy[1]) < 1
-        and max(box[2] - box[0], box[3] - box[1]) >= SHORT
+        if own_spot(xy, box) and max(box[2] - box[0], box[3] - box[1]) >= SHORT
     ]
 
 
 # an elevator's cabin: one box of the walls' layer, this big, you stand IN it - only its sides stop you, not its middle.
 # Its way out: two wall pieces along one of its sides (this close to it) with a gap this wide between them. Its picture
-# is INSET smaller all round than its box (the logs, level 7: the box 154-264, you got to 176 and no further)
+# is INSET smaller all round than its box (the logs, level 7: the box 154-264, you got to 176 and no further. Level 8,
+# the last floor: the wall with the way out 28 px in from the box's side)
 CABIN = (70, 160)
 CABIN_DOOR = (24, 48)
-CABIN_EDGE = 26
+CABIN_EDGE = 30
 INSET = 14
 SIDE = 7
 
@@ -334,6 +361,11 @@ def plank_ends(box):
 def is_pane(box):
     """Is it one real pane, 8 x 32? The other thin "glass" can be a door's plank or a line on the road."""
     return sorted((box[2] - box[0], box[3] - box[1])) == list(PANE)
+
+
+def is_outer(box):
+    """A window in an outer wall? It's one of the walls' pieces, a bit thicker than they are."""
+    return sorted((box[2] - box[0], box[3] - box[1])) == list(OUTER)
 
 
 def ajar_door(pane, doors):

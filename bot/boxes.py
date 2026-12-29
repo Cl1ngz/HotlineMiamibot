@@ -56,6 +56,8 @@ class Eyes:
     # the weapon we go for already (bot/loadout.py)
     going_for: tuple | None = None
     pressed_for: tuple | None = None
+    # ...(its frame, its shots, your hand then, when): the hand shows it a moment later (bot/ahead.py in_hand)
+    coming_up: tuple | None = None
     # {(x, y, frame) to the pixel: its (x, y) as the game has it}
     floor_raw: dict = field(default_factory=dict)
     # where you swapped a weapon for another one on this floor (see arsenal.py SWAPS_MOST)
@@ -187,6 +189,8 @@ class Eyes:
     behind_door: bool = False
     # a gun's shot at the target would hit a door (see.py DOOR_EDGE...), and when / at whom one was last behind one
     door_shot: bool = False
+    # ...or very likely doesn't get to him from here (bot/duds.py)
+    dud: bool = False
     # the ammo number was read this frame (else it's the last one read, less the shots seen since)
     ammo_live: bool = False
     # since when the ammo reads too low to be true (see.py AMMO_DROP)
@@ -249,6 +253,14 @@ class Eyes:
     # and {card: (x, y)} of the ones who never do a thing (addresses.json "harmless"), in `still` or not
     looks: dict = field(default_factory=dict)
     harmless: dict = field(default_factory=dict)
+    # {card: px} of the ones who get up when you come so close (game.hosts), a big number: he's up
+    hosts: dict = field(default_factory=dict)
+    # the raid (bot/raid.py): {card: (x, y)} of the ones who gave up and of the police, {card: (x, y, s to and fro)} of
+    # the sniper's laser, and all their cards as last found
+    given_up: dict = field(default_factory=dict)
+    police: dict = field(default_factory=dict)
+    lasers: dict = field(default_factory=dict)
+    raid_cards: list = field(default_factory=list)
     # {card} of the ones no noise brings, of the ones who see all round, of the ones who walk about any way they
     # like (addresses.json "deaf", "all_round", "roams")
     deaf: set = field(default_factory=set)
@@ -265,6 +277,9 @@ class Eyes:
     fire: set = field(default_factory=set)
     crossfire: set = field(default_factory=set)  # the cells two or more of them see
     sight_lines: list = field(default_factory=list)
+    # what they don't see or shoot across (core/walls.py screens): the walls a bit thicker - for numpy too
+    screens: list = field(default_factory=list)
+    screen_rows: object = field(default_factory=lambda: line_rows([]))
     line_rows: object = field(default_factory=lambda: line_rows([]))
 
 
@@ -294,9 +309,10 @@ class Hands:
     hand_since: float = 0
     # the last throw press until it shows: (when, your hand, how long it was back at rest - None: not early)
     throw_press: tuple | None = None
-    # the button held on an automatic, it fires on and on (act.py SPRAY): still wanted at, its last shot at
+    # the button held on an automatic, it fires on and on (act.py SPRAY): still wanted at, its last shot at, pressed at
     spray_kept: float | None = None
     spray_shot: float = 0
+    spray_from: float = 0
     # {hand at rest: s} this long after a swing that weapon's throw waits (a press sooner did nothing)
     throw_lock: dict = field(default_factory=dict)
     # the one not to shoot or swing at now: the weapon in hand doesn't hurt him (decide.py sets it - the boss)

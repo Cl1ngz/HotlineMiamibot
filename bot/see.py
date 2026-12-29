@@ -6,7 +6,13 @@ from collections import Counter
 
 from core import lockon
 from core.danger import SEES, cut_view, cuts, line_rows, seen_cells, sees
-from core.enemies import find_me_card, is_enemy, matches, shelf_cards
+from core.enemies import (
+    find_me_card,
+    is_enemy,
+    matches,
+    raid_cards,
+    shelf_cards,
+)
 from core.facing import Facing
 from core.memory import X_OFF, Y_OFF, read_double, read_kind, table_cards, where
 from core.path import CELL, HALF, area_of, blocked_cells, cell_of, middle, walk_steps
@@ -26,6 +32,7 @@ from core.walls import (
     door_cards,
     door_leaf,
     furniture_boxes,
+    is_outer,
     is_pane,
     leaf_near,
     one_way_boxes,
@@ -34,6 +41,7 @@ from core.walls import (
     pane_lines,
     point_to_line,
     real_walls,
+    screens,
     set_in_walls,
     shot_boxes,
     touches,
@@ -52,11 +60,13 @@ from core.weapons import (
     read_ammo,
 )
 
-from . import arsenal, game, ways
+from . import arsenal, duds, game, ways
 from .act import AUTO_GAP, BULLET, MUZZLE, READY, gun_gap
 from .config import CAR_WAIT, EMPTY_HANDS, FINISH_NEAR, REACH
 from .share import share_map
 
+# level 7's man at the table, up (sitting: 0x31e): all the waiters draw 0.3 s later (the logs, 21 times)
+HOST_PICTURES, HOST_UP = (0x31F,), 1e5
 SCAN_EVERY = 0.25  # the slow part: enemies, weapons, stairs, the car
 WALLS_EVERY = 2.0  # walls, sofas and fake doors never move
 # ...but for this long after you came, the slow search again every WALLS_AGAIN: the last floor's cards stay in
@@ -83,6 +93,8 @@ NEAREST_FIRST = 120
 # fired after the one that killed). He falls FALLS s after it got there
 ENOUGH, ENOUGH_GUNMAN = 2, 3
 FALLS = 0.06
+# your shots from here don't get to him, so likely (bot/duds.py): none more - two or three shells missed, five rounds
+DUD = 0.6
 # a slow gun: one without a gun who gets to you before it's ready again comes first, the gunmen after - his
 # run * the gun's ready time (act.py READY) + MELEE_HIT (the logs: a shotgun shot at an M16 guy 119 away, a golf
 # guy 68 away at 175/s - on the bot 0.03 s before the pump, dead)
@@ -184,6 +196,7 @@ NO_PICTURE = (0xFFFFFFFF, 0)
 # the target this close to a door's box is in its doorway; walking at you faster than COMING (px/s) he comes
 IN_DOORWAY = 16
 COMING = 30
+RUNS, HERE_IN = 88, 0.2  # px/s: he runs / see here_first()
 # you were seen this recently: you're not hidden (every frame is ~0.017 s)
 SEEN_LATELY = 0.1
 JUMP = 100  # you moved this far in one frame: a new floor, or the floor again after a death
@@ -321,7 +334,8 @@ def learn_killer(eyes):
     if any(math.dist(xy, you) < MELEE_NEAR for xy in others):
         return  # someone could have hit you
     near = [xy for xy in shooters.values() if math.dist(xy, you) < SEES]
-    if any(sees(xy, you, eyes.line_rows) for xy in near):
+    open_to = [xy for xy in near if sees(xy, you, eyes.line_rows)]
+    if open_to:
         return  # a gunman who saw you, by the map too: nothing new
     from . import peek  # (loaded after this file)
 
@@ -338,14 +352,37 @@ def learn_killer(eyes):
     shut = eyes.shut or []
     if not 1 <= len(hit) <= 2 or any(crosses_box(near[0], you, box) for box in shut):
         return  # deep behind walls, or a shut door between (doors: see.py update_doors)
+    shot_through(scene, hit, near[0])
+
+
+def here_first(eyes, spots):
+    """{card: (x, y)} of the one of these who's in reach of your swing first: he who runs at you counts HERE_IN s of
+    his run closer (the simulator: the club for a calm one 41 away, the runner from 45 was there first).
+    """
+
+    def far(card):
+        runs = eyes.speeds.get(card, 0.0) if eyes.coming.get(card, 0.0) > COMING else 0
+        return math.dist(spots[card], eyes.you) - (runs * HERE_IN if runs > RUNS else 0)
+
+    card = min(spots, key=far)
+    return {card: spots[card]}
+
+
+def shot_through(scene, hit, gunman):
+    """You died behind these lines: one more death for each (see SEE_LEARN)."""
     lines = game.seethrough.setdefault(scene, {})
     for line in hit:
         lines[line_key(line)] = lines.get(line_key(line), 0) + 1
     save_see(game.seethrough)
     print(
-        f"\nSHOT THROUGH {[line_key(line) for line in hit]} by the gunman at {near[0]} "
+        f"\nSHOT THROUGH {[line_key(line) for line in hit]} by the gunman at {gunman} "
         f"- {max(lines[line_key(line)] for line in hit)} of {SEE_LEARN} deaths, floor {scene}"
     )
+
+
+def halfway(a, b):
+    """The spot in the middle between two."""
+    return (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
 
 
 def rounded(box):
@@ -400,6 +437,14 @@ def blasted(eyes, walls, pics, now):
     eyes.blast_at = now
     print(f"\nBOOM: {sorted(map(rounded, took))} blown away, floor {eyes.scene}")
     return True
+
+
+def window_out(eyes, walls):
+    """Is this the same floor, only a window in an outer wall shot out? It's glass then, no piece of the walls any more
+    (the logs, level 10: the sniper through one, "a new floor")."""
+    boxes = {box for xy, box in walls}
+    gone = eyes.wall_boxes - boxes
+    return bool(gone) and not boxes - eyes.wall_boxes and all(map(is_outer, gone))
 
 
 def exec_ok(eyes, shelf):
@@ -629,6 +674,25 @@ def harmless_last(alive, shelf):
     return [card for card in alive if card not in calm] or alive
 
 
+def raid(eyes, alive, shelf):
+    """The ones who gave up, the police and the sniper's laser, where they are now (bot/raid.py)."""
+    eyes.given_up = where(
+        shelf,
+        [
+            card
+            for card in alive
+            if any(matches(shelf, card, *rule) for rule in game.given_up)
+        ],
+    )
+    eyes.police, eyes.lasers = {}, {}
+    for card, xy in where(shelf, eyes.raid_cards).items():
+        kind = kind_or_none(shelf, card, 0x10)
+        if kind in game.lasers:
+            eyes.lasers[card] = (*xy, game.lasers[kind])
+        elif any(matches(shelf, card, *rule) for rule in game.police):
+            eyes.police[card] = xy
+
+
 def turned(angle):
     """How far a door's plank is turned from shut, 0-180 degrees, whichever way."""
     angle %= 360
@@ -641,9 +705,9 @@ def wall_marks(shelf, cards):
     return where(shelf, walls[:: max(1, len(walls) // WALL_MARKS)])
 
 
-def kind_or_none(shelf, card):
+def kind_or_none(shelf, card, offset=0x14):
     try:
-        return read_kind(shelf, card, 0, 0x14)
+        return read_kind(shelf, card, 0, offset)
     except OSError:
         return None
 
@@ -679,6 +743,14 @@ def see(eyes, now):
         found = {r for r in scan_cards if is_enemy(shelf, r, game.rules)}
         # the ones we already follow stay, even when they're outside the usual shelf
         eyes.enemies = found | {r for r in eyes.still if is_enemy(shelf, r, game.rules)}
+        if not eyes.still:
+            # (the police only comes when the fight's over)
+            eyes.raid_cards = raid_cards(
+                shelf,
+                dict.fromkeys([*scan_cards, *eyes.raid_cards]),
+                game.police,
+                game.lasers,
+            )
         took["enemies" if eyes.still else "enemies WIDE"] = time.perf_counter() - clock
     if now >= eyes.next_scan:
         records = shelf.records
@@ -714,7 +786,7 @@ def see(eyes, now):
             scene = scene_id(walls)
             doors = door_boxes(shelf, eyes.box_cards)
             pics = plank_pictures(shelf, eyes.box_cards)
-            if blasted(eyes, walls, pics, now):
+            if blasted(eyes, walls, pics, now) or window_out(eyes, walls):
                 # the same floor, a bomb took a piece of it: its name stays (see BLAST_MOST)
                 blown[scene] = eyes.scene
             scene = blown.get(scene, scene)
@@ -796,6 +868,16 @@ def see(eyes, now):
             if sorted(sight_lines) != sorted(eyes.sight_lines):
                 eyes.sight_lines = sight_lines
                 eyes.shut = None  # the lines again below, with these walls
+            holes = [halfway(*line) for line in eyes.lines if line_key(line) in through]
+            veils = screens(
+                [
+                    box
+                    for box in eyes.shot_boxes
+                    if all(math.dist(halfway(box[:2], box[2:]), xy) > 4 for xy in holes)
+                ]
+            )
+            if veils != eyes.screens:
+                eyes.screens, eyes.screen_rows = veils, line_rows(veils)
             # (a bomb door bigger: walking past it opens it - see BOMB_ROOM)
             bomb_boxes = [
                 (
@@ -806,11 +888,11 @@ def see(eyes, now):
                 )
                 for box in eyes.bombs
             ]
-            # (solid while anybody's left)
+            # (solid while anybody's left - the police in, GO! is lit all the same)
             shut = shut_stairs(shelf, eyes.stairs_cards, eyes.wall_boxes, game.exits)
             boxes = (
                 [box for xy, box in walls]
-                + (shut if eyes.still else [])
+                + (shut if eyes.still and not eyes.police else [])
                 + windows
                 + [tuple(box) for box in game.fake_doors.get(scene, [])]
                 + bomb_boxes
@@ -975,6 +1057,9 @@ def see(eyes, now):
         arsenal.forget(eyes)
         forget_ammo()
         eyes.came_in, eyes.locked = False, []
+        # (no steps from the last life to this one: dead inside the front door, the start 40 px off right outside it -
+        # "in by the door", locked from then on, 48 s in the street with no way in)
+        eyes.last_you, eyes.last_hidden, eyes.last_spots = you, {}, {}
         eyes.out_of_reach = []
         eyes.opened = {}
         eyes.crossed = set()
@@ -1019,6 +1104,8 @@ def see(eyes, now):
     if shot:
         eyes.shot_at, eyes.shot_from = now, you
         at = eyes.spots.get(eyes.target)
+        if at is not None and eyes.gun:
+            duds.fired(eyes, at, now)
         if at is not None and gun_gap(eyes) < AUTO_GAP:
             eyes.sent.append((eyes.target, now + math.dist(at, you) / BULLET + FALLS))
     new_gun = gun_frame(eyes.hand, game.names)
@@ -1081,6 +1168,8 @@ def see(eyes, now):
     eyes.had = (eyes.scene, gun)
     # still = enemies RIGHT NOW (a body drops out at once); someone dropped out -> rescan the shelf for a moment
     alive = [card for card in eyes.enemies if is_enemy(shelf, card, game.rules)]
+    raid(eyes, alive, shelf)
+    alive = [card for card in alive if card not in eyes.given_up]
     still = harmless_last(alive, shelf)
     # where the last one who dropped out stood (decide.py FINISH_FOR)
     for card in eyes.still:
@@ -1162,6 +1251,15 @@ def see(eyes, now):
     eyes.notices = {
         card: game.notices[kind] for card, kind in kinds.items() if kind in game.notices
     }
+    eyes.hosts = {
+        card: (
+            HOST_UP
+            if read_kind(shelf, card, 0, 0xA0) in HOST_PICTURES
+            else game.hosts[kind]
+        )
+        for card in eyes.harmless
+        if (kind := read_kind(shelf, card, 0, 0x10)) in game.hosts
+    }
     # the ones only a shot kills, the ones fists don't hurt (core/enemies.py load_kind_rules), and since when each
     # knocked down one lies (see RUSH_IN)
     eyes.only_shot = {
@@ -1179,6 +1277,7 @@ def see(eyes, now):
         for card in eyes.hidden
         if read_kind(shelf, card, 0, 0x10) in KNOCKED
     }
+    duds.look(eyes, now)
     # the danger map: what each of them sees (again only when he stepped into another cell). At most
     # SIGHT_PER_FRAME of them a frame, the closest to you first - the others keep the old one a frame longer
     # (~2 ms each; ten of them walking about made 40 ms frames)
@@ -1282,7 +1381,8 @@ def see(eyes, now):
     elif gunmen and not melee_close:
         pick = gunmen
     elif near:
-        nearest = min(near, key=lambda card: math.dist(near[card], eyes.you))
+        pick = near if loaded else here_first(eyes, near)
+        nearest = min(pick, key=lambda card: math.dist(near[card], eyes.you))
         pick = {nearest: near[nearest]}
     elif rush is not None and rush[0] in eyes.spots:
         pick = {rush[0]: rush[1]}
@@ -1322,6 +1422,8 @@ def see(eyes, now):
             first = first or {
                 card: xy for card, xy in gunmen.items() if card not in eyes.views
             }
+        if first and not loaded:
+            first = here_first(eyes, first)
         pick = first or {eyes.wanted: eyes.spots[eyes.wanted]}
     eyes.target = lockon.choose_target(pick, eyes.you)
     eyes.target_kind = (
@@ -1353,6 +1455,11 @@ def see(eyes, now):
         # he sees you past the door's edge, his shot comes that way: yours goes the same (it was held for the plank
         # LEAF_HALF from the line - the bot stood 63 from a shotgun guy in an open door "WAITING", shot)
         eyes.behind_door = eyes.door_shot = False
+    eyes.dud = (
+        eyes.target is not None
+        and eyes.gun
+        and duds.blocked(eyes, eyes.spots[eyes.target], now) > DUD
+    )
     # how it was this frame - if you're gone next and come back at the floor's start, learn_killer() looks at it
     eyes.before = (
         eyes.you,

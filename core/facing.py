@@ -19,7 +19,7 @@ import math
 import struct
 from collections import deque
 
-from .enemies import RECORD
+from .enemies import RECORD, load_kind_rules
 from .insides import whole
 
 DIRECTION, SPEED, TURNED_BY = 0x40, 0x38, 0x78
@@ -100,6 +100,10 @@ class Facing:
         # kind, was it the same the next times
         self.spots = {}
         self.same = {}
+        # the kinds whose number is their look for sure, also of one who only stands
+        # (addresses.json "says_look": the logs, 11 noticed in 43 s of 0-45 degrees off it,
+        # 6 in 116 s of more)
+        self.surely = {kind for _, _, kind in load_kind_rules("says_look")}
 
     def frame(self, now, mem, cards, scene=""):
         """mem = the game's memory, or this frame's photo of it (core/shelf.py)."""
@@ -174,6 +178,8 @@ class Facing:
 
     def holds(self, man):
         """Is the number his look, as far as we can tell?"""
+        if man.kind in self.surely:
+            return True
         same = self.same.get(man.kind, ())
         if man.stood and len(same) >= 4 and same.count(True) * 2 < len(same):
             return False  # he's drawn the same way every try, his number isn't

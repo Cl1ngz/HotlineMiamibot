@@ -452,13 +452,17 @@ def swapped_same(eyes, floor, guns, now):
     floor (act.py pressed_for). The old one's shots go to the map, the new one's count from its own."""
     if eyes.pressed_for is None or not eyes.gun:
         return
-    x, y, frame, when = eyes.pressed_for
+    x, y, frame, when, shots, shot_at = eyes.pressed_for
     if now - when > SWAP_SHOWS or frame != gun_frame(eyes.hand, game.names):
         eyes.pressed_for = None
         return
     if any(g[2] == frame and math.dist(g[:2], (x, y)) < THE_SAME for g in floor):
         return  # still there: not yet, or the press took nothing
     eyes.pressed_for = None
+    if shots is None or eyes.shot_at != shot_at:
+        shots = shots_left(eyes)
+    # (what it had at the press: the number read is the new one's already - the logs, level 5: the empty shotgun put
+    # down for a full one noted as "6 left", back for it later, 7 times)
     eyes.swapped_at = now  # (decide.py: its dry clicks don't count for this one)
     eyes.put_down = (frame, when)
     ours = lying(eyes, x, y, frame)
@@ -467,9 +471,9 @@ def swapped_same(eyes, floor, guns, now):
         # (you stood right on it: yours lies there now, to the pixel - a full one was the empty one, swapped back and forth)
         if ours is not None:
             eyes.left_guns.remove(ours)
-        eyes.left_guns.append((*here, shots_left(eyes)))
+        eyes.left_guns.append((*here, shots))
     else:
-        gun_left(eyes, frame, shots_left(eyes), now)
+        gun_left(eyes, frame, shots, now)
     in_hand(eyes, frame, ours[3] if ours else None)
 
 

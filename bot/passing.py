@@ -34,6 +34,8 @@ DEAD_SURE = 1.5
 DEAD_MAYBE = 8.0  # ...nobody known alive: a score screen, a talk - R does nothing there
 R_EVERY = 1.5
 R_MOST = 10
+# ...but nobody there for so long: R all the same, nobody sits by the test
+R_LAST = 30.0
 OUR_R = importlib.util.find_spec("bot.restart") is None
 
 tries = None  # core/tries.py, None: not counting
@@ -177,7 +179,13 @@ def hidden(eyes, hands, now):
     tries.hidden(now, sat=now < hands.mounted_until, menu=by_menu)
     release_r(now)
     # (no walls: a menu, the loading screen - when you're dead the floor is still there)
-    if OUR_R and goal and eyes.lines and not by_menu and now >= hands.mounted_until:
+    if (
+        goal
+        and eyes.lines
+        and not by_menu
+        and now >= hands.mounted_until
+        and (OUR_R or now - tries.seen_at > R_LAST)
+    ):
         press_r(now)
 
 
@@ -212,8 +220,14 @@ def restart_why(eyes, text, now):
     if run is None or tries.now is None:
         return None
     name = level["name"] if level is not None else run.floors[0]
+    fought = run.kills or tries.now.kills  # (not your flat, the shop)
+    # nothing happens: from the start again, nobody sits by the test. With nobody left too (the logs, level 8: 268 s by
+    # the way out, till the player walked him there), and with all the tries done, on the way to the next level
+    stuck = (tries.now.left or fought) and (
+        tries.idle(now) > STUCK_FOR or now - tries.now.start > FLOOR_MOST
+    )
     if played(name) >= goal:
-        return None
+        return "stuck" if stuck else None
     sure = (
         tries.gone is None
     )  # (core/tries.py SETTLE: gone a moment ago, it doesn't know yet what that was)
@@ -221,19 +235,16 @@ def restart_why(eyes, text, now):
         # dead on a later floor, or the bot was started in the middle: R only starts this floor again
         return "again" if sure else None
     done = eyes.car is not None and text.startswith(CAR_TEXT)
-    fought = run.kills or tries.now.kills  # (not your flat, the shop)
     if done and fought and levels.ends(eyes.scene) is not False:
         if car_since < 0:
             car_since = now
         if played(name) + 1 >= goal:
-            return None  # the last try ends in the car
+            # the last try ends in the car
+            return "stuck" if stuck else None
         # (standing still till then: by the car it would be too late)
         return "passed" if sure and now - car_since >= CAR_SURE else "wait"
     car_since = -1.0
-    if tries.now.left:
-        if tries.idle(now) > STUCK_FOR or now - tries.now.start > FLOOR_MOST:
-            return "stuck"
-    return None
+    return "stuck" if stuck else None
 
 
 @safely
