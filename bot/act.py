@@ -51,6 +51,8 @@ READY = {
     0x16C: 0.35,  # the briefcase (one swing 0.27 s)
     0x39: 0.13,  # M16 (a click = one bullet)
     0xB1: 0.13,  # Uzi (as the M16 - its fire picture shows as short)
+    0xAF: 0.20,  # Magnum (its fire picture stays 0.06-0.12 s, a Double Barrel's 0.13-0.17)
+    0x89: 0.20,  # Silenced Pistol (0.06-0.11)
     0x40: 0.46,  # Shotgun (the logs: six presses 0.36-0.44 s after the last shell fired nothing)
     0x64: 0.20,  # Double Barrel
     0x14A: 0.20,  # Double Barrel too (its other hand picture, fires 0x150 / 0x151)

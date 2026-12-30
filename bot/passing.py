@@ -34,6 +34,9 @@ DEAD_SURE = 1.5
 DEAD_MAYBE = 8.0  # ...nobody known alive: a score screen, a talk - R does nothing there
 R_EVERY = 1.5
 R_MOST = 10
+# killed so many times in a row on a floor with nobody killed there: from the level's start (the log of Dec 29: the game
+# put you back 23 px from the police, dead every 3 s for the last 4 minutes)
+VAIN_MOST = 4
 # ...but nobody there for so long: R all the same, nobody sits by the test
 R_LAST = 30.0
 OUR_R = importlib.util.find_spec("bot.restart") is None
@@ -104,6 +107,11 @@ def start(test=0, just_menu=False):
 def add(record):
     history.add(record)
     cached["table"] = None
+    if record["what"] == "floor":
+        floor, many = cached.get("vain") or (None, 0)
+        vain = record["result"] == "died" and not record["kills"]
+        same = floor == record["id"]
+        cached["vain"] = (record["id"], (many if same else 0) + 1) if vain else None
     if record["what"] == "level" and record["whole"]:
         passed, played = history.rate(record["id"])
         say(f"LEVEL {record['id']}: {record['result']} - {passed} of {played} tries")
@@ -226,6 +234,7 @@ def restart_why(eyes, text, now):
     stuck = (tries.now.left or fought) and (
         tries.idle(now) > STUCK_FOR or now - tries.now.start > FLOOR_MOST
     )
+    stuck = stuck or (cached.get("vain") or (None, 0))[1] >= VAIN_MOST
     if played(name) >= goal:
         return "stuck" if stuck else None
     sure = (

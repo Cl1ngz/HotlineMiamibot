@@ -17,7 +17,7 @@ from .boxes import Plan
 from .config import REACH
 
 STOOD = 3.0
-LOOKS = 10.0  # (bot/ahead.py's plans: they know why they stand)
+LOOKS = 20.0  # (bot/ahead.py's plans: they know why they stand, and get bolder by themselves)
 SPOT = 16  # px: moved less than this: the same spot
 NEAR = 120  # px: somebody so close, in sight or a few steps round the corner: waiting for him is fine...
 NEAR_STEPS = 12  # cells: the few steps (the logs: 562 s on one spot, mostly with one 50-100 away - behind the walls)

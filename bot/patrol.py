@@ -1,6 +1,6 @@
 # https://github.com/Cl1ngz/HotlineMiamibot
-# bot/patrol.py - where one on his round is in a moment: straight on, at a wall to the left - and off his way where
-# others turned before (turns.json: they turn at things our map doesn't have; the bot writes down each one it sees)
+# bot/patrol.py - where one on his round is in a moment: straight on, at a wall to the left (a dog to the right) - off
+# it others turned before (turns.json: they turn at things our map doesn't have; the bot writes down each one it sees)
 #   goes_on(eyes, man, ticks)   [((x, y), where he looks)] of his next ticks
 #   bounces(eyes, man, ticks)   the same for one of level 7's waiters
 #   learn(eyes, man)            every tick: did he turn just now, or go straight on where they turned before?
@@ -21,7 +21,10 @@ LEFT, BACK, RIGHT = 3, 2, 1
 # with these, 0.87 with 8 and 8, 0.77 going straight on till the wall and standing there)
 WIDE, HIGH = 8, 4
 SMALL = 2  # px: less room than this isn't a way
-BY_WALL = 16  # px: a dog keeps to a wall on his right this close, round its end too
+# px: a dog keeps to a wall on his left this close, round its end too - through a door that stands open (5 logs: 56 of
+# 88 times; the others walk past one, 158 of 164)
+BY_WALL = 16
+DOOR_BY = 8  # px: he's at the middle of a doorway
 LANE = 6  # px: a spot they turned at this far off his way is on it
 SAME = 9  # px: two turns this close are the same spot
 SEEN = 2  # a spot counts from so many turns
@@ -84,6 +87,8 @@ def goes_on(eyes, man, ticks):
     spots = [one for one in game.turns.get(eyes.scene, ()) if bool(one[5]) == dog]
     x, y = man.xy
     way = round(math.atan2(man.way[1], man.way[0]) / (math.pi / 2)) % 4
+    # at a wall he turns this way first
+    turns = (RIGHT, BACK, LEFT) if dog else (LEFT, BACK, RIGHT)
 
     def ahead(x, y, way):
         """(px till he turns, which way then - None: at a wall)"""
@@ -91,12 +96,12 @@ def goes_on(eyes, man, ticks):
         there, to = turn_ahead(spots, x, y, way)
         if there < far + 3:
             return there, to
-        if dog and room(rows, x, y, (way + RIGHT) % 4) < BY_WALL:
-            # (the wall on his right ends: round its end)
+        if dog and room(rows, x, y, (way + LEFT) % 4) < BY_WALL:
+            # (the wall on his left ends - or a door in it stands open: round its end)
             for gone in range(4, int(min(far, STEP * ticks)), 4):
                 at = x + WAYS[way][0] * gone, y + WAYS[way][1] * gone
-                if room(rows, *at, (way + RIGHT) % 4) >= BY_WALL:
-                    return float(gone), (way + RIGHT) % 4
+                if room(rows, *at, (way + LEFT) % 4) >= BY_WALL:
+                    return float(gone), (way + LEFT) % 4
         return far, None
 
     out, (left, to) = [], ahead(x, y, way)
@@ -112,7 +117,7 @@ def goes_on(eyes, man, ticks):
                 # (off the spot, not to turn there again)
                 left, to = ahead(x + WAYS[way][0] / 2, y + WAYS[way][1] / 2, way)
                 continue
-            for by in (LEFT, BACK, RIGHT):
+            for by in turns:
                 if room(rows, x, y, (way + by) % 4) > SMALL:
                     way = (way + by) % 4
                     left, to = ahead(x, y, way)
@@ -123,6 +128,38 @@ def goes_on(eyes, man, ticks):
         x, y, left = x + WAYS[way][0] * go, y + WAYS[way][1] * go, left - go
         out.append(((x, y), FACES[way]))
     return out
+
+
+def turns_off(eyes, spots):
+    """A dog on a way of before, the doors as they stand now: (how many of these spots hold, which way he goes then) -
+    in through one that stands open on his left, not through a shut one. (len, None): all of them.
+    """
+    rows, shut = stops_of(eyes), {tuple(box) for box in eyes.shut or []}
+    opened = [box for box in eyes.doors if tuple(box) not in shut]
+    for i in range(2, len(spots)):
+        (ax, ay), (x, y) = spots[i - 2], spots[i]
+        way = way_of(ax, ay, x, y, 6.0)
+        if way is None:
+            continue
+        for left, top, right, bottom in shut:
+            if left - 2 < x < right + 2 and top - 2 < y < bottom + 2:
+                return max(1, i - 2), None
+        to = (way + LEFT) % 4
+        dx, dy = WAYS[way]
+        for left, top, right, bottom in opened:
+            mx, my = (left + right) / 2 - x, (top + bottom) / 2 - y
+            aside = mx * WAYS[to][0] + my * WAYS[to][1]
+            if (
+                abs(mx * dx + my * dy) > DOOR_BY
+                or not 4 < aside < 24
+                or (right - left > bottom - top) != (way % 2 == 0)
+                or room(rows, x, y, to) < BY_WALL
+            ):
+                continue
+            later = spots[min(i + 8, len(spots) - 1)]
+            if (later[0] - x) * WAYS[to][0] + (later[1] - y) * WAYS[to][1] < aside:
+                return i, to
+    return len(spots), None
 
 
 def bounces(eyes, man, ticks):
@@ -177,8 +214,11 @@ def learn(eyes, man):
             man.trail[-5:-2],
             key=lambda xy: xy[0] * WAYS[came][0] + xy[1] * WAYS[came][1],
         )
-    if goes == (came + LEFT) % 4 and room(stops_of(eyes), *spot, came) < SMALL + 2:
-        return  # (at a wall: nothing to learn)
+    rows = stops_of(eyes)
+    first = RIGHT if dog else LEFT
+    if goes == (came + first) % 4 and room(rows, *spot, came) < SMALL + 2:
+        if room(rows, *spot, goes) > SMALL:
+            return  # (at a wall: nothing to learn)
     for one in spots:
         if (
             one[2:4] == [came, goes]

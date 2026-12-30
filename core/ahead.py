@@ -145,7 +145,7 @@ class Plan(Structure):
     ]
 
 
-SPOT, SPOTS, RULES = 1 / 15, 21, 84  # (as in core/ahead.c)
+SPOT, SPOTS, RULES = 1 / 15, 21, 88  # (as in core/ahead.c)
 
 
 def build():

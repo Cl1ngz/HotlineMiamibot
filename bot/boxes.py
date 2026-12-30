@@ -195,6 +195,8 @@ class Eyes:
     ammo_live: bool = False
     # since when the ammo reads too low to be true (see.py AMMO_DROP)
     ammo_drop_at: float | None = None
+    # ...and when it was last read and believed (bot/see.py rounds_gone)
+    ammo_at: float = -math.inf
     # since when the gun in your hand is this one (see.py NUMBER_LATE)
     gun_at: float = -math.inf
     # the target lies and nobody else stands close: sit on him (see.py EXEC_CLEAR)
@@ -252,6 +254,8 @@ class Eyes:
     # {card: which way he looks} (radians on the screen: 0 right, up to pi down) - only what's sure (core/facing.py),
     # and {card: (x, y)} of the ones who never do a thing (addresses.json "harmless"), in `still` or not
     looks: dict = field(default_factory=dict)
+    # ...the ones who stand where the floor put them, their cards say nothing of it (core/facing.py posted)
+    posted: set = field(default_factory=set)
     harmless: dict = field(default_factory=dict)
     # {card: px} of the ones who get up when you come so close (game.hosts), a big number: he's up
     hosts: dict = field(default_factory=dict)

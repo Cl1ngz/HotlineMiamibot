@@ -208,9 +208,10 @@ def save_boss_rules(rules):
 # of a weapon killed); "harmless" - never attacks, but the floor isn't done with him alive (level 7's men eating at
 # the tables. Not those on a chair or a sofa, layer 0xa6: 36 times in the logs one got up with an M16, with you 40-160
 # px away in his line for a second); "deaf" - no noise brings him (the standing gunman: 0 of 46 came to a shot),
-# "all_round" - his card doesn't say where he looks, he may see you from anywhere (the standing gunman), "says_look" -
-# it does, also of one who only stands (core/facing.py); "fat" - no blade, fist, throw or door does a thing to him, a
-# shot doesn't stop him: he bleeds, comes on and falls 0.7 s later (level 8's big man - he's in "only_shot" too). A
+# "all_round" - his card doesn't say where he looks, he may see you from anywhere (the standing gunman), "posted" -
+# this one's doesn't while he stands where he was put (core/facing.py - bot/posts.py learns it); "fat" - no blade,
+# fist, throw or door does a thing to him, a shot doesn't stop him: he bleeds, comes on, falls 0.7 s later or after 3
+# hits (level 8's big man - he's in "only_shot" too). A
 # new one = his rule there, no new code. "furniture" - things you can't walk through that aren't in the walls' layer
 # (core/walls.py)
 # The raid at the end of level 10 (bot/raid.py): "given_up" - who's left turns into this, stands there, needn't die;

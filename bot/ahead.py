@@ -61,9 +61,10 @@ KILL = 0.02
 WEAPON = 0.1
 LIKES = 0.002  # one loadout.py wants, a bit more
 SECOND = 0.006
-# ...once more every HURRY s, up to HASTE times. That long at it: once more every SICK s (the doors give way in the head too
-# now, it sees more danger and sat 40-60 s by the last door)
-HURRY, HASTE, SICK = 6.0, 3.0, 1.8
+# ...once more every HURRY s, up to HASTE times. That long at it: once more every SICK s (the doors give way in the head
+# too now, it sees more danger and sat 40-60 s by the last door). Bolder itself rather than the old rules' turn after
+# 10 s (bot/idle.py LOOKS - the logs: every 4th of those ended dead)
+HURRY, HASTE, SICK = 4.0, 3.0, 1.2
 # nothing in hand (or an empty gun) and nothing lying about to go for: waiting brings nothing, so many times more. With
 # something: a weapon's worth that much more the longer we wait, up to WANTS_MOST times (the log of Dec 25: 27 s and 34 s
 # by a door with an empty shotgun, "stuck", then a throw at the first one by the door and four dead in 5 s)
@@ -105,8 +106,9 @@ LYING_ABOUT, IN_HIS_HANDS, HIS_ROUNDS = 0.5, 0.25, 24
 SHOWN_IN = 0.22  # s after the press your hand shows the new weapon at the latest
 SWUNG_FROM = 44  # px: ...swings at him from here (its SWING, he moves)
 BY_IT = 28  # px: by him, by the weapon - core/ahead.c takes it, sits on him from there
-# the fat man (addresses.json "fat") falls a round's 1.6 s after it at the latest: older ones missed
-BLED_MOST = 2.4
+# the fat man (addresses.json "fat") falls 2.2 s after a round in him at the latest: older ones missed. As many of the
+# rounds that would kill another get him (core/ahead.c FAT_HURT)
+BLED_MOST, FAT_HURT = 2.4, 0.5
 # one look at you (every 1-30 frames, calm), and he sees you: so likely - by who he is in addresses.json "notices"
 NOTICES = {"gun": 0.35, "blade": 0.75, "dog": 1.0, "sit": 1.0, "idle": 0.0}
 KINDS = {
@@ -369,7 +371,7 @@ def men_of(eyes, state, foresee, you, now, ticks):
             if shots:
                 one.rounds = len(shots)
                 one.first, one.last = now - shots[0][0], now - shots[-1][0]
-                one.hurt = 0.8 * sum(shot[1] for shot in shots) / len(shots)
+                one.hurt = FAT_HURT * sum(shot[1] for shot in shots) / len(shots)
                 one.each = sum(shot[2] for shot in shots) / len(shots)
         if not after and (card in eyes.roams or man.waits):
             # (every 1-2 s another way or he stands - level 7's waiters every 2-3 s, off the walls like a ball)
@@ -530,7 +532,7 @@ def ask(eyes, hands, you, now, state, foresee, toward, calls=False):
         for man in state.men.values()
     ):
         eager *= NOBODY_COMES
-    wants = loadout.wants(eyes, you, now, risk=lambda xy: 0.0)[:6]
+    wants = loadout.wants(eyes, you, now, risk=lambda xy: 0.0, anyway=True)[:6]
     weapon = WEAPON
     if hand in (BARE, EMPTY):
         if wants:

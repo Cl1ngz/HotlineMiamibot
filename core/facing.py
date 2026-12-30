@@ -9,10 +9,10 @@
 # The number: his card's +0x40, GameMaker's `direction` (core/insides.py): degrees, 90 =
 # UP. The raw cards we have: right for all 6 things that moved, 2 patrols among them.
 # The ones who stand (0x1e, 0x28, sitters) have one of their own there: random when the
-# floor is made. The videos show them drawn one way in every try, another way the next
-# time the game is started - so it should be the look, but no log has both. That's why
-# it's checked all the time: the walkers' numbers against their real steps, and the
-# standing ones' against the same man's in the try before.
+# floor is made, every try another one - and it says nothing of their look (5 logs, the
+# bot noticed 229 times, from all sides of it alike). It's checked all the time: the
+# walkers' numbers against their real steps, and the standing ones' against the same
+# man's in the try before.
 # +0x78 is NOT the look (log D and its video, the gunman at 432,400: 0/90/180/270 by
 # turns, drawn the same way in all 12 pictures).
 import math
@@ -34,6 +34,7 @@ GAP = 1.6  # s not seen (you died, the floor from its start): a new man
 NEAR = math.radians(20)  # the number this close to his way: right
 TURN = math.radians(40)  # looked at again after a turn like this, or after EVERY s
 EVERY = 1.0
+MOVED = 0.02  # radians: another number than before
 LOOKS, WRONG = 16, 0.25  # more than this part of the last ones wrong: not his look
 FEW = 6  # fewer looks at his kind than this: what holds for the others
 
@@ -82,6 +83,8 @@ class Man:
         self.steps = deque()  # (when, x, y)
         self.at = 0.0
         self.look = None  # what the number says
+        self.first = None  # ...the first time
+        self.turned = False  # another one since
         self.speed = 0.0
         self.way = None  # where his steps go, None: he stands, or they bend
         self.stood = True  # he hasn't left his spot yet
@@ -100,10 +103,11 @@ class Facing:
         # kind, was it the same the next times
         self.spots = {}
         self.same = {}
-        # the kinds whose number is their look for sure, also of one who only stands
-        # (addresses.json "says_look": the logs, 11 noticed in 43 s of 0-45 degrees off it,
-        # 6 in 116 s of more)
-        self.surely = {kind for _, _, kind in load_kind_rules("says_look")}
+        # the kinds whose number says nothing while they stand where they were put
+        # (addresses.json "posted": 5 logs, another one every try, the bot noticed 229
+        # times as often behind it as in front) - till it changes: he turned, to you or
+        # to a noise
+        self.posts = {kind for _, _, kind in load_kind_rules("posted")}
 
     def frame(self, now, mem, cards, scene=""):
         """mem = the game's memory, or this frame's photo of it (core/shelf.py)."""
@@ -120,6 +124,10 @@ class Facing:
             man.at, man.kind = now, kind
             speed, degrees = struct.unpack_from("<dd", body, SPEED)
             man.look = on_screen(degrees)
+            if man.first is None:
+                man.first = man.look
+            elif man.look is not None and apart(man.first, man.look) > MOVED:
+                man.turned = True
             man.speed = abs(speed) * FRAMES if abs(speed) < 100 else 0.0
             self.step(man, now, *struct.unpack_from("<dd", body, 0x50))
             if man.way is not None:
@@ -178,8 +186,8 @@ class Facing:
 
     def holds(self, man):
         """Is the number his look, as far as we can tell?"""
-        if man.kind in self.surely:
-            return True
+        if man.kind in self.posts and man.stood:
+            return man.turned
         same = self.same.get(man.kind, ())
         if man.stood and len(same) >= 4 and same.count(True) * 2 < len(same):
             return False  # he's drawn the same way every try, his number isn't
@@ -191,6 +199,13 @@ class Facing:
         if man is None:
             return None
         return man.look if self.holds(man) else man.way
+
+    def posted(self, card):
+        """Does he stand where he was put, his number saying nothing of his look?"""
+        man = self.men.get(card)
+        return (
+            man is not None and man.kind in self.posts and man.stood and not man.turned
+        )
 
     def how(self, card):
         man = self.men.get(card)

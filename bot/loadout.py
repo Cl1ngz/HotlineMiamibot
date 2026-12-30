@@ -64,6 +64,8 @@ IN_LINE_RISK = 0.35
 # --- where from
 FETCH_BARE, FETCH_GUN, BY_THE_WAY, FOR_THE_STAIRS = 60, 40, 10, 45  # steps (CELL)
 CHARGES, DOG_RUNS, RUNS = 180, 290, 100  # px/s
+# as few rounds in your gun: a full one at your feet with them after you too
+LAST_ONES = 3
 STRIKES = 60  # one who doesn't know of you this close, a blade in hand: him first
 GUARDED = 48  # one who stands this close to it, closer than you: it's his
 
@@ -152,8 +154,10 @@ def want(eyes, you, now, risk=None, last=None):
     return found[0] if found else None
 
 
-def wants(eyes, you, now, risk=None, last=None):
-    """[Want] the best first."""
+def wants(eyes, you, now, risk=None, last=None, anyway=False):
+    """[Want] the best first. anyway: with somebody closer to you or to the weapon too - bot/ahead.py plays it through
+    itself (the logs: an empty M16 in hand, a full one 11 px away, "cut off" by two men 60 px away - not a step to it).
+    """
     what, frame, shots = held(eyes)
     left = foes(eyes)
     lying = lying_about(eyes, what)
@@ -163,11 +167,11 @@ def wants(eyes, you, now, risk=None, last=None):
     if left.all == 0:
         found = for_the_stairs(eyes, what, frame, shots, lying)
     elif what in ("bare", "empty"):
-        found = with_nothing(eyes, you, what, left, lying, risk)
+        found = with_nothing(eyes, you, what, left, lying, risk, anyway)
     elif what == "blade":
-        found = with_a_blade(eyes, you, frame, left, lying, risk)
+        found = with_a_blade(eyes, you, frame, left, lying, risk, anyway)
     else:
-        found = with_a_gun(eyes, you, frame, shots, left, lying, risk)
+        found = with_a_gun(eyes, you, frame, shots, left, lying, risk, anyway)
     for one in found:
         if last is not None and math.dist(one.xy, last) < 1:
             one.score -= KEEP
@@ -211,7 +215,7 @@ def few(item):
     return FEW_SHOTS * (1 - min(item.kills, GOOD_FOR) / GOOD_FOR)
 
 
-def with_nothing(eyes, you, what, left, lying, risk):
+def with_nothing(eyes, you, what, left, lying, risk, anyway=False):
     """Bare hands, an empty gun: the soonest one in hand (rule 2)."""
     found, first_blade = [], None
     name = "nothing in hand" if what == "bare" else "the gun's empty"
@@ -220,7 +224,7 @@ def with_nothing(eyes, you, what, left, lying, risk):
         late = eta(item)
         if danger > BARE_RISK and late > IN_LINE:
             continue
-        if cut_off(eyes, you, item, late, left):
+        if not anyway and cut_off(eyes, you, item, late, left):
             continue
         score = late + RISK_TIME * danger
         if item.gun:
@@ -249,9 +253,9 @@ def with_nothing(eyes, you, what, left, lying, risk):
     return found
 
 
-def with_a_blade(eyes, you, frame, left, lying, risk):
+def with_a_blade(eyes, you, frame, left, lying, risk, anyway=False):
     """A blade in hand (rule 3): the next loaded gun. Nobody with a gun left: only by the way."""
-    if about_to_hit(eyes, you):
+    if not anyway and about_to_hit(eyes, you):
         return []
     found = []
     for item in lying:
@@ -263,7 +267,7 @@ def with_a_blade(eyes, you, frame, left, lying, risk):
                 continue
             if not left.want_gun and item.kills < min(left.all, 2):
                 continue  # not for one shot: the blade's never empty
-            if cut_off(eyes, you, item, late, left):
+            if not anyway and cut_off(eyes, you, item, late, left):
                 continue
             score = late + few(item) + RISK_TIME * danger
             why = (
@@ -293,10 +297,14 @@ def with_a_blade(eyes, you, frame, left, lying, risk):
     return found
 
 
-def with_a_gun(eyes, you, frame, shots, left, lying, risk):
+def with_a_gun(eyes, you, frame, shots, left, lying, risk, anyway=False):
     """A loaded gun in hand (rule 1): only a gun good for SWAP_GAIN kills more, nobody after you."""
     mine = arsenal.worth(frame, shots, left.all)
-    if hunted(eyes) or any(math.dist(xy, you) < RISKY for xy in eyes.gunmen.values()):
+    # (the last rounds, a full gun at your feet: worth it with them on your heels too)
+    last_ones = anyway and shots is not None and shots <= LAST_ONES
+    if not last_ones and (
+        hunted(eyes) or any(math.dist(xy, you) < RISKY for xy in eyes.gunmen.values())
+    ):
         return []
     found = []
     for item in lying:

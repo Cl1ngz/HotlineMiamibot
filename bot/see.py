@@ -159,12 +159,17 @@ RUSH_STEPS = int(RUSH_IN * YOU_RUN / CELL)
 RUSH_CLEAR = 64
 # the ammo read more than AMMO_DROP under the last number, the same gun, no shot: a wrong link (the logs:
 # 2 0 2 0 and 5 0 5 0 every few frames - a loaded shotgun thrown as "empty", another swapped for a bat with two
-# gunmen 10 away, dead). It goes down a shot at a time: such a read counts only after it held DROP_SURE
+# gunmen 10 away, dead). It goes down a shot at a time: such a read counts only after it held DROP_SURE.
+# Not while an automatic fires: an Uzi a round every FIRES_EVERY s, your card's hidden a frame at each, so two are often
+# gone at the next read (the logs: 2300 times - the last two of an M16, "2" believed for a second more: 7 deaths of 55
+# in one log, an empty gun in hand, no throw, no step to the loaded M16 11 px away)
 AMMO_DROP = 1
+FIRES_EVERY = 0.033
+JUST_FIRED = 0.3
 # a gun just taken: for so long its number may still be the last one's (the logs of Dec 26: a full shotgun taken for the
 # empty one put down there - swapped away at once, right by level 4's boss)
 NUMBER_LATE = 0.5
-DROP_SURE = 1.0
+DROP_SURE = 0.3
 # a death: hidden at least DEATH_GAP, back at the floor's start. One gunman stood within SEES with a wall line
 # between him and you (no one else could hit you): he shot through it - it's no wall for his eyes (a counter, a
 # window frame the map calls a wall). At SEE_LEARN such deaths through the same line it stops hiding you from
@@ -258,6 +263,16 @@ def fired(old_hand, hand):
     if frame is None:
         return False
     return hand in pictures(game.names[frame], "fire") and old_hand != hand
+
+
+def rounds_gone(eyes, now):
+    """How many rounds less than the last time it was read are fine now (see AMMO_DROP)."""
+    since, gap = min(now - eyes.ammo_at, 9.0), gun_gap(eyes)
+    if gap >= AUTO_GAP:
+        return AMMO_DROP + since // gap
+    if now - eyes.shot_at > JUST_FIRED:
+        return AMMO_DROP
+    return AMMO_DROP + since / FIRES_EVERY
 
 
 def gun_empty(eyes):
@@ -1142,7 +1157,7 @@ def see(eyes, now):
         if (
             ammo is not None
             and eyes.ammo is not None
-            and ammo < eyes.ammo - AMMO_DROP
+            and ammo < eyes.ammo - rounds_gone(eyes, now)
             and new_gun == old_gun
         ):
             if eyes.ammo_drop_at is None:
@@ -1152,6 +1167,8 @@ def see(eyes, now):
         else:
             eyes.ammo_drop_at = None
         eyes.ammo_live = ammo is not None
+        if ammo is not None:
+            eyes.ammo_at = now
         if ammo is not None or new_gun != old_gun:
             eyes.ammo = ammo
         elif eyes.ammo and shot:
@@ -1234,6 +1251,7 @@ def see(eyes, now):
     eyes.speeds = {card: facing.speed(card) for card in eyes.hidden}
     eyes.going = {card: facing.going(card) for card in eyes.hidden}
     eyes.looks = {card: look for card, look in looks.items() if look is not None}
+    eyes.posted = {card for card in eyes.hidden if facing.posted(card)}
     eyes.harmless = {
         card: xy
         for card, xy in where(shelf, alive).items()

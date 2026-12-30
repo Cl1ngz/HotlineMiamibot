@@ -22,6 +22,8 @@ AHEAD = 0.93  # s: so far we look...
 # ...before a throw till it's past you, this far at most, in longer steps: from 100 px and less no way out of it,
 # the room for it has to be made 2 s before
 THROW_AHEAD, THROW_PAST, LONG_STEP = 2.3, 0.45, 1 / 20
+# ...a leap too (the log of Dec 29: at the wall as he winds up, no way out of it)
+LEAP_AHEAD, LEAP_PAST = 1.7, 0.05
 # s in the first direction, the rest in the second (the later ones: only when we look that far)
 TURN, TURNS = 0.3, (0.8, 1.4)
 RUN, SLANT = 180.0, 0.84  # px/s; on a slant this much of it on each axis
@@ -51,6 +53,13 @@ THROW_ROOM = 200.0  # ...and he's about to throw: from closer you can't step out
 # ...and closer than his "touch" (bosses.json) he gets you at once, no wind-up (the logs of Dec 26: 9 deaths of 25,
 # 22-41 px away as he turned): this much further is safe
 TOUCH_ROOM = 14.0
+# where he walks to: a spot that goes round you (bosses.json "goes_round": px from you, radians a second, his px/s at
+# most, how much of what's left to it he goes in a second - 6 logs, 2 px off after 1.2 s), this way or that - told
+# from his steps: so many guesses of where it is, each one's error over LAST_STEPS s, slowly forgotten. At most
+# GUESSES of them, more than APART off each other, count in what may come (the log of Dec 29: the spot on your other
+# side, he walked right through the bot, 5 of 8 deaths - "he goes round" said the old rule)
+SPOTS, LAST_STEPS, FORGOTTEN = 60, 0.12, 0.2
+GUESSES, APART, UNSURE = 3, math.radians(30), 2.5
 # at the end of a way: the furthest from him you could still run, this many cells at most (not into a corner)
 RUNS = 18
 # px from him at the end of such a run: room enough (...before a throw)
@@ -103,6 +112,8 @@ class State:
         self.pushing = None  # (since when, from where, which way) we go now
         self.bumps = {}  # {cell: till when it counts as a wall}
         self.told = set()
+        self.off = None  # how far off each guess of his spot was lately (px): [way round, SPOTS]
+        self.off_at = 0.0
 
 
 state = State()
@@ -299,7 +310,70 @@ def follow(eyes, now):
     ):
         # (he took it in passing, or we never saw him at the wall: he has it again)
         state.thrown, state.free_at = None, now
+    watch_steps(eyes, fight, now)
     return True
+
+
+def guess_at(fight, now):
+    """The angles of all the guesses at that moment, [way round, SPOTS]."""
+    first = np.arange(SPOTS) * 2 * math.pi / SPOTS
+    turns = fight["goes_round"][1] * now
+    return np.stack([first + turns, first - turns])
+
+
+def to_spot(fight, him, you, angles):
+    """His speed (px/s, right and down) to the spot at these angles from you."""
+    px, _, pace, closes = fight["goes_round"]
+    way = you + px * np.stack([np.cos(angles), np.sin(angles)], axis=-1) - him
+    far = np.hypot(way[..., 0], way[..., 1]) + 1e-6
+    return way * (np.minimum(pace, closes * far) / far)[..., None]
+
+
+def watch_steps(eyes, fight, now):
+    """His last steps against every guess of the spot he goes to."""
+    if "goes_round" not in fight:
+        return
+    if state.what != "walks" or state.thrown is not None or state.began is None:
+        state.off = None
+        return
+    (when, there), here = state.spots[0], state.spots[-1][1]
+    took = now - when
+    if now - state.since < took or took < LAST_STEPS * 0.6:
+        return
+    # (you, as you were in between)
+    back = took / 2
+    you = np.array(eyes.you) - np.array(peek.state.speed, dtype=float) * back
+    angles = guess_at(fight, now - back)
+    middle = (np.array(there) + here) / 2
+    steps = took * to_spot(fight, middle, you, angles)
+    off = np.hypot(*(steps - (np.array(here) - there)).transpose(2, 0, 1))
+    if state.off is None:
+        state.off = off
+    else:
+        old = math.exp(-(now - state.off_at) / FORGOTTEN)
+        state.off = old * state.off + (1 - old) * off
+    state.off_at = now
+
+
+def guesses(fight, now):
+    """[(how sure, angle now, way round)] of the spot he goes to, [] when we can't tell."""
+    if state.off is None:
+        return []
+    angles, off = guess_at(fight, now), state.off
+    sure = np.exp(-((off - off.min()) ** 2) / (2 * UNSURE**2))
+    found = []
+    for n in np.argsort(off, axis=None)[:: max(1, off.size // 60)]:
+        n = np.unravel_index(n, off.shape)
+        if sure[n] < 0.15 or len(found) == GUESSES:
+            break
+        turn = 1.0 if n[0] == 0 else -1.0
+        if all(
+            turn != side
+            or abs((angles[n] - angle + math.pi) % (2 * math.pi) - math.pi) > APART
+            for _, angle, side in found
+        ):
+            found.append((float(sure[n]), float(angles[n]), turn))
+    return found
 
 
 def gets_up(fight, now):
@@ -367,8 +441,9 @@ def fades(far, sure, none):
     return np.clip((none - far) / (none - sure), 0.0, 1.0)
 
 
-def danger(fight, spots, step, now):
-    """How likely each way gets you killed in the next moments (0-1), and where he is meanwhile (steps, pairs, 2)."""
+def danger(fight, spots, step, now, spot_at=None):
+    """How likely each way gets you killed in the next moments (0-1), and where he is meanwhile (steps, pairs, 2).
+    spot_at: (angle, way round) of the spot by you he goes to (see guesses)."""
     n = spots.shape[1]
     him = np.tile(np.array(state.spots[-1][1], dtype=float), (n, 1))
     where = np.empty_like(spots)
@@ -410,6 +485,13 @@ def danger(fight, spots, step, now):
                 # (he may have it again at once)
                 risk = np.maximum(risk, 0.3 * fades(far, touch, touch + TOUCH_ROOM))
         elif t < starts - winds:
+            if spot_at is not None:
+                angle = spot_at[0] + spot_at[1] * fight["goes_round"][1] * t
+                him = him + step * to_spot(fight, him, you, np.float64(angle))
+                far = np.hypot(*(you - him).T)
+                risk = np.maximum(risk, fades(far, touch, touch + TOUCH_ROOM))
+                where[k] = him
+                continue
             # he comes after you, close by he goes round you instead
             aside = side * np.radians(np.interp(far, *fight["circles"][:2]))
             pace = np.interp(far, fight["circles"][0], fight["circles"][2]) * step
@@ -518,8 +600,10 @@ def plan(eyes, now, weapons=()):
     kind, starts = attack_in(fight, now)
     throws = kind == "throw"
     look, step, turns = AHEAD, STEP, (TURN,)
-    if throws and starts < math.inf:
-        look = min(max(AHEAD, starts + THROW_PAST), THROW_AHEAD)
+    if starts < math.inf:
+        # (a leap: till it's over, the room to run from it is made before)
+        past = THROW_PAST if throws else fight["leaps_for"] + LEAP_PAST
+        look = min(max(AHEAD, starts + past), THROW_AHEAD if throws else LEAP_AHEAD)
         if look > 1.0:
             step, turns = LONG_STEP, (
                 TURN,
@@ -527,6 +611,13 @@ def plan(eyes, now, weapons=()):
             )
     spots = ways_go(eyes, you, round(look / step), step, turns)
     risk, him = danger(fight, spots, step, now)
+    told = guesses(fight, now)
+    if told:
+        found = [danger(fight, spots, step, now, one[1:]) for one in told]
+        him = found[0][1]
+        risk = sum(one[0] * two[0] for one, two in zip(told, found)) / sum(
+            one[0] for one in told
+        )
     apart = np.hypot(spots[:, :, 0] - him[:, :, 0], spots[:, :, 1] - him[:, :, 1])
     room = THROW_OPEN if throws else OPEN
     shut_in = np.clip(1 - room_left(eyes, spots[-1], him[-1]) / room, 0.0, 1.0)

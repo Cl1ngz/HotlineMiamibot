@@ -330,6 +330,8 @@ static inline float turned(float a, float b) { /* how far a is from b, -pi to pi
 #define FAT_SPEED 118.0f
 #define FAT_REACH 29.0f
 #define FAT_HITS 1.6f
+#define BY_YOU 28.0f
+#define HITS_BY_YOU 2.4f
 #define HUNT_SEES 280.0f
 #define HIS_REACH 22.0f
 #define PRESSED 0.035f /* s: the weapon's ready, the press gets there 2 frames later */
@@ -342,8 +344,9 @@ static inline float turned(float a, float b) { /* how far a is from b, -pi to pi
 #define SPEEDS_UP 1800.0f
 #define SLOWS_DOWN 3200.0f
 #define HEARS 300.0f
-#define BESIDE 0.2f /* one look of a calm one, you past his cone but not behind him: that much of `notices` (bot/stealth.py) */
-#define BEHIND 0.05f
+/* one look of a calm one, you past his cone but not behind him: that much of `notices` (bot/stealth.py) */
+#define BESIDE 0.1f
+#define BEHIND 0.03f
 #define WAKES 0.12f /* s: a sleeper from his first move till he's up and at you */
 #define LAG 0.04f /* from him in line to your shot: the aim, the press, 1-5 frames till it goes (the logs) */
 #define LAGS 0.08f
@@ -354,9 +357,12 @@ static inline float turned(float a, float b) { /* how far a is from b, -pi to pi
 #define HOLDS 70.0f /* QUIET: a calm one this close is shot at all the same - closer than MUZZLE it's too late */
 #define KEEPS_OFF 48.0f
 #define MUZZLE 23.0f /* your bullets are born in front of you: one closer than this isn't hit (the logs: 2 of 94 rounds) */
-/* the fat man: a hit, then he loses 1 a frame, 0.25 more for every bullet or pellet in him (reports: a data miner's
- * numbers; the logs: a shell, down 0.67-0.73 s later) */
-#define BLOOD 120.0f
+/* the fat man: each hit takes some of his blood at once, then he loses 1 a frame, 0.25 more for every bullet or pellet
+ * in him (5 logs, 1154 moments with your rounds in him: 5-8 rounds and he falls right there, 1-2 and he comes on for
+ * 2 s). FAT_HURT of the rounds that would kill another get him */
+#define BLOOD 100.0f
+#define TAKES_BLOOD 36.0f
+#define FAT_HURT 0.5f
 #define NEVER 1000.0f
 #define ALARM 10000.0f /* the host's up already */
 #define DRAWS 0.36f /* s: then the waiters' guns are out (the logs, 19 of 21 times) */
@@ -380,9 +386,20 @@ typedef struct {
     int missed; /* who this swing missed */
     float gap;
     const float *sure;
-    uint32_t open;
+    uint32_t open, swings_open;
+    float open_at;
     float value;
 } You;
+
+/* somebody pushes a door: for a moment its plank still swings between the two sides (the logs: 1571 doors, turned 15
+ * degrees 0.1 s after you touch them - an M16 "ready" behind one, the bot 16 px from a man, no round out) */
+#define DOOR_SWINGS 0.15f
+static inline void opens(You *you, uint32_t open, float t) {
+    uint32_t more = open & ~you->open;
+    if (!more) return;
+    you->swings_open = t < you->open_at ? you->swings_open | more : more;
+    you->open_at = t + DOOR_SWINGS, you->open = open;
+}
 
 /* how likely it gets you, now that it's there: how far you've got from the line he shot along */
 static inline float gets_you(const Bullet *b, float x, float y) {
@@ -506,6 +523,9 @@ static inline void falls(const World *w, const You *you, Now *n, Dice *d) {
     }
 }
 
+/* the blood a hit takes at once: a bullet, so many pellets */
+static inline float takes(float pellets) { return pellets > 1 ? 0.5f * TAKES_BLOOD * pellets : TAKES_BLOOD; }
+
 /* which of your rounds are in him, what's left of his blood - of all the ways it may be one with him still up */
 static void bled(const Man *m, Now *n, Dice *d) {
     for (int k = 0; k < 8; k++) {
@@ -514,7 +534,7 @@ static void bled(const Man *m, Now *n, Dice *d) {
             if (roll(d) > m->hurt) continue;
             float ago = m->rounds > 1 ? m->first + (m->last - m->first) * i / (m->rounds - 1) : m->first;
             float more = (fast > 0 ? 0 : 1.0f) + 0.25f * m->each;
-            left -= more * ago * 60, fast += more;
+            left -= more * ago * 60 + takes(m->each), fast += more;
         }
         if (left > 0) {
             n->blood = left, n->bleeds = fast;
@@ -709,7 +729,7 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
                 you.x = x, you.y = y;
             else
                 you.vx = you.vy = 0;
-            if (w->ndoors) you.open = pushes(w, you.open, you.x, you.y);
+            if (w->ndoors) opens(&you, pushes(w, you.open, you.x, you.y), t);
         }
         you.ready -= STEP;
         you.swings -= STEP;
@@ -723,6 +743,7 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
         float eye_x = you.x + off_x, eye_y = you.y + off_y;
         if (w->blocked[cell_at(w, eye_x, eye_y)] || walls_between(w, you.x, you.y, eye_x, eye_y)) eye_x = you.x, eye_y = you.y;
         float near_hit = 1e9f, near_throw = THROWS;
+        uint32_t ajar = t < you.open_at ? you.open & ~you.swings_open : you.open;
         for (int i = 0; i < nmen; i++) {
             Now *n = now + i;
             /* (a calm one out of your line, not close: once in 3 steps will do, for all three) */
@@ -756,7 +777,7 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
                 continue;
             }
             if (n->state == DOWN) continue;
-            if (!line(w, you.open, n->x, n->y, eye_x, eye_y)) {
+            if (!line(w, ajar, n->x, n->y, eye_x, eye_y)) {
                 n->lined = 0;
                 continue;
             }
@@ -812,7 +833,11 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
                     /* (it flies: he shoots on till it's there, and you at him - bot/see.py ENOUGH) */
                     n->sent++, n->there = far / 960.0f + 0.06f;
                     if (w->men[shoot_at].fat) {
-                        if (roll(&d) < sure) n->bleeds = (n->bleeds > 0 ? n->bleeds : 1.0f) + 0.25f * (you.gap <= SLOW_GUN ? 1.0f : far < 60 ? 7.0f : far < 120 ? 5.0f : 3.5f);
+                        float pellets = you.gap <= SLOW_GUN ? 1.0f : far < 60 ? 7.0f : far < 120 ? 5.0f : 3.5f;
+                        if (roll(&d) < FAT_HURT * sure) {
+                            n->bleeds = (n->bleeds > 0 ? n->bleeds : 1.0f) + 0.25f * pellets;
+                            n->blood -= takes(pellets);
+                        }
                     } else if (roll(&d) < sure && n->dies_in < 0)
                         n->dies_in = far / 960.0f + 0.02f;
                     noise(w, &you, now, &d);
@@ -903,8 +928,15 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
                 continue;
             }
             if (n->kind == NOBODY) continue;
+            /* (the fat one's up, he only stands there: the logs, past him 19 px away - dead) */
+            if (m->fat && m->state != CALM && n->state != CHARGES && far < FAT_REACH) you.life *= 1 - FAT_HITS * STEP;
+            /* (one with a blade who only looks for you, right by you: the logs, 13 deaths in 5 s of that) */
+            if (n->kind == BLADE && n->state == HUNTS && !m->fat && sees && far < BY_YOU) you.life *= 1 - HITS_BY_YOU * STEP;
             if (n->kind == SITTER) {
-                if (sees && roll(&d) < (far < 120 ? 0.7f : far < 200 ? 0.35f : far < 250 ? 0.1f : 0.02f) * STEP) n->state = RISES, n->up_at = WAKES + 0.05f * roll(&d);
+                /* (we know which way he looks, bot/posts.py: in front of him twice as fast, hardly ever from behind) */
+                float rate = far < 120 ? 0.75f : far < 200 ? 0.35f : far < 330 ? 0.7f : 0.02f;
+                if (m->cone < 3.1f) rate = dx * cosf(m->look) + dy * sinf(m->look) > far * side[i] ? 1.5f : 0.08f;
+                if (sees && roll(&d) < rate * STEP) n->state = RISES, n->up_at = WAKES + 0.05f * roll(&d);
                 continue;
             }
             if (n->state == CALM) {
@@ -940,7 +972,7 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
                     float part = at - k;
                     const float *a = m->way + 3 * k, *b = a + 3;
                     n->x = a[0] + (b[0] - a[0]) * part, n->y = a[1] + (b[1] - a[1]) * part, n->look = b[2];
-                    if (w->ndoors) you.open = pushes(w, you.open, n->x, n->y);
+                    if (w->ndoors) opens(&you, pushes(w, you.open, n->x, n->y), t);
                 }
                 int in = sees && m->roams < 2 && far < m->reach;
                 if (n->wait >= 0) {
@@ -985,7 +1017,7 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
                         n->stand = n->kind == GUN ? 0.8f : 0.1f;
                     else
                         walks(w, n, field_to(w, goal), (n->kind == DOG ? DOG_HUNTS : HUNT_SPEED) * STEP);
-                    if (w->ndoors) you.open = pushes(w, you.open, n->x, n->y);
+                    if (w->ndoors) opens(&you, pushes(w, you.open, n->x, n->y), t);
                     continue;
                 }
             }
@@ -1249,7 +1281,7 @@ void ahead_ready(const World *w) {
 }
 
 /* the sizes of what core/ahead.py hands over, and the number of these rules: an older ahead.ready isn't it */
-#define RULES 84
+#define RULES 88
 int32_t ahead_size(int32_t what) {
     const int32_t sizes[] = {sizeof(World), sizeof(Man), sizeof(Plan), sizeof(Bullet), RULES};
     return sizes[what];
