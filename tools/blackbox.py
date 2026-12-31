@@ -667,6 +667,7 @@ last_try = ""  # how the bot's last try of a floor ended (bot/passing.py)
 # the last error in the bot's code told, how many there were then
 last_error = (None, 0)
 last_dud = False
+last_ways = ""  # the stairs here and which ones the bot takes (bot/ways.py told())
 last_note = ""  # how the bot's search for the ammo went last (core/ammo_watch.py)
 last_marks = []  # the bot's marked kinds of weapon last told (a boss's floor)
 last_crossed = []  # the doors the bot thinks stand open last told
@@ -1071,6 +1072,9 @@ try:
                 events.append(
                     "bot holds its fire: from here the shots don't get to him"
                 )
+        if bot.get("ways") and bot["ways"] != last_ways:
+            last_ways = bot["ways"]
+            events.append(f"bot stairs: {last_ways}")
         if bot.get("ammo_note") and bot["ammo_note"] != last_note:
             last_note = bot["ammo_note"]
             events.append(f"bot ammo search: {last_note}")

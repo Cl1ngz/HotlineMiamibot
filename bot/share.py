@@ -27,7 +27,7 @@ def status(text):
 
 def share(plan, eyes, legs):
     """Tell tools/radar.py what the bot is doing: a small file, written whole (the radar never reads half of it)."""
-    from . import ahead, oops, passing, peek, stealth  # (loaded after this file)
+    from . import ahead, oops, passing, peek, stealth, ways  # (loaded after this file)
     from .see import facing
 
     data = {
@@ -58,6 +58,8 @@ def share(plan, eyes, legs):
         "guns": arsenal.told(eyes),
         # your shots don't get to the target from here (bot/duds.py)
         "dud": bool(eyes.dud),
+        # the stairs of a floor that's done, and which ones it takes (bot/ways.py)
+        "ways": ways.told(eyes),
         # is the number their looks are read from right (core/facing.py)
         "facing": facing.told(),
         # how long the look-ahead thinks: ms a plan, how many tries (0-3), on how many cores

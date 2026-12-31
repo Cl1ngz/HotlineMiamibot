@@ -177,11 +177,15 @@ RISE_WAIT = 2.5
 # the gun clicked - dead; the win: 3 shotgun knockdowns, he stayed down the third time, executed). No weapon
 # for him about: to him at once, SPACE while he lies
 # ...and nobody got up: the last one who fell lies there - a boss writhes on as a card the bot doesn't know (the
-# video: SPACE by him, ~3 s sitting on him, then the arrow over the girl). SPACE at that spot this long at most,
-# FINISH_TAPS taps - dead or not, it's only a moment
-FINISH_FOR = 8.0
+# video: ~3 s sitting on him, then the arrow over the girl). This long at most - dead or not, it's only a moment
+FINISH_FOR = 12.0
+# you sit on him when you walk into him, SPACE does nothing there (the logs, level 4: 8 of 8 without a tap, and 3 times
+# the bot stopped 4-9 short of him and tapped 30 times - once he was left alive, the girl didn't come, the door out
+# stayed locked). A shot throws him on: over the spot, on the way the shot went, then round it - so many px away
+SWEEP_ON, SWEEP_ROUND = (0, 14, 28), (9, 18, 27)
+SWEEP_THERE, SWEEP_MOST = 3, 0.9  # px, s for one spot
+LOCKED_IN = 4.0  # s by the door of a boss's floor, on the way to the car: it's locked, he isn't dead yet
 RISE_CLEAR = 64  # a weapon for him this close to where he lies: he's up by it
-FINISH_TAPS = 40
 # a boss's floor: this many shots of one gun at one man, from closer than IMMUNE_NEAR with nothing between, and he
 # still stands - that gun doesn't hurt his kind (level 4's boss and an M16: "missed - closer", walked at him, 9
 # deaths). Then the weapon under the arrow first, and no walking closer with the useless one
@@ -405,6 +409,10 @@ shunned = {}
 # the weapon the last ARMING / TO A GUN walk went for: a gunman saw you on the way, it lies in his sight - given
 # up (see SHUN_FOR), even with the hiding taking longer than "lately"
 fetching = {"xy": None, "scene": None}
+# over the one who fell (see SWEEP_ON): at which spot by now, since when, when decide() ran last, did you sit on him;
+# stood, till = where you stand on the way to the car and since when, how long to look for him again
+sweep = {"at": None, "n": 0, "since": 0.0, "seen": 0.0, "sat": False}
+sweep.update(stood=None, till=0.0)
 # on a done floor with nothing to do since when (see BACK_AFTER)
 idle = {"scene": None, "since": 0.0, "last": -math.inf}
 
@@ -412,6 +420,65 @@ idle = {"scene": None, "since": 0.0, "last": -math.inf}
 # ↖  ↑ ↗
 # ← you →  8 directions, steps 24
 # ↙  ↓  ↘
+def sweep_spots(eyes):
+    """Where he may lie: where he fell, on from there the way your shot went, then round it."""
+    x, y = eyes.fell_at
+    from_x, from_y = eyes.fell_from or eyes.you
+    dx, dy = x - from_x, y - from_y
+    far = math.hypot(dx, dy) or 1.0
+    dx, dy = dx / far, dy / far
+    spots = [(x + dx * on, y + dy * on) for on in SWEEP_ON]
+    mx, my = spots[1]
+    for far in SWEEP_ROUND:
+        for part in range(8):
+            turn = math.tau * part / 8
+            spots.append((mx + far * math.cos(turn), my + far * math.sin(turn)))
+    return [
+        spot
+        for spot in spots
+        if spot == spots[0]
+        or cell_of(spot) not in eyes.blocked
+        and can_see(eyes.fell_at, spot, eyes.lines)
+    ]
+
+
+def sweep_spot(eyes, now):
+    """The next spot to walk over to sit on the one who fell, None: you sat on him, or there's no more of them."""
+    if sweep["at"] != eyes.fell_at:
+        sweep.update(at=eyes.fell_at, n=0, since=now, sat=False, till=0.0)
+    elif now - sweep["seen"] > 1.0 and math.dist(eyes.you, eyes.fell_at) < 64:
+        sweep["sat"] = True  # (you were hidden that long: it takes ~3 s)
+    sweep["seen"] = now
+    if sweep["sat"]:
+        return None
+    spots = sweep_spots(eyes)
+    while sweep["n"] < len(spots):
+        spot = spots[sweep["n"]]
+        far = math.dist(eyes.you, spot)
+        if far > 64:
+            sweep["since"] = now  # on the way there
+        if far > SWEEP_THERE and now - sweep["since"] < SWEEP_MOST:
+            return spot
+        sweep.update(n=sweep["n"] + 1, since=now)
+    return None
+
+
+def locked_in(eyes, now):
+    """On the way to the car you stand still (see LOCKED_IN): back to the one who fell, once more over the spots."""
+    if sweep["at"] != eyes.fell_at or sweep["sat"] or eyes.car is None:
+        return False
+    if now < sweep["till"]:
+        return True
+    stood = sweep["stood"]
+    if stood is None or math.dist(stood[0], eyes.you) > CELL / 2:
+        sweep["stood"] = eyes.you, now
+        return False
+    if now - stood[1] < LOCKED_IN:
+        return False
+    sweep.update(n=0, since=now, till=now + 2 * FINISH_FOR, stood=None)
+    return True
+
+
 def back_off_point(you, threats, blocked, lines):
     """Where to step back while the weapon gets ready, or None (a wall or a corner behind you).
     Of 8 directions with BACK_ROOM free: the one that leaves you furthest from the closest enemy.
@@ -2291,12 +2358,12 @@ def decide(eyes, hands, now):
     if (
         after_fight
         and eyes.fell_at is not None
-        and now - eyes.cleared_at < RISE_WAIT + FINISH_FOR
-        and not (hands.finish_at == eyes.fell_at and hands.finish_taps >= FINISH_TAPS)
+        and (now - eyes.cleared_at < RISE_WAIT + FINISH_FOR or locked_in(eyes, now))
+        and (spot := sweep_spot(eyes, now)) is not None
     ):
         return Plan(
-            goal=eyes.fell_at,
-            close_enough=EXECUTE_WALK,
+            goal=spot,
+            close_enough=0,
             finish=True,
             text=f"FINISHING the one who fell {math.dist(eyes.fell_at, you):3.0f} away",
         )

@@ -137,6 +137,9 @@ class Eyes:
     cleared_at: float = -math.inf  # when the last enemy of the floor died
     # where the last one who dropped out of the enemies stood (died or knocked down) - decide.py FINISH_FOR
     fell_at: tuple | None = None
+    fell_from: tuple | None = (
+        None  # ...and where you stood then: a shot throws him away from there
+    )
     # the target's card +0x14 (his kind) - decide.py IMMUNE_SHOTS
     target_kind: int | None = None
     # where the boss stands (core/enemies.py load_boss_rules) and his card, None: none about

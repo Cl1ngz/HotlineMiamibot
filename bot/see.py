@@ -1198,7 +1198,7 @@ def see(eyes, now):
     # where the last one who dropped out stood (decide.py FINISH_FOR)
     for card in eyes.still:
         if card not in still and card in eyes.hidden:
-            eyes.fell_at = eyes.hidden[card]
+            eyes.fell_at, eyes.fell_from = eyes.hidden[card], eyes.you
     if eyes.still and not still:
         eyes.cleared_at = now  # the last one just died
         eyes.next_walls = 0  # (the stairs aren't solid any more)

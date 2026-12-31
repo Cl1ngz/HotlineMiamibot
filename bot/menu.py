@@ -121,7 +121,7 @@ class Restart:
 
     def play(self):
         """The whole thing."""
-        how = None
+        how, before = None, dict(self.how)
         for go in range(self.how.get("tries", 0)):
             how = yield from self.go()
             if how == "again":
@@ -138,9 +138,14 @@ class Restart:
         if how == STRANGE:
             self.result = "not here"
             return
-        # the next run starts with the other keys
-        self.how["worked"] = False
-        write_json(MENU_FILE, self.how)
+        if before.get("worked"):
+            # (they worked on another floor: it's this one's menu, not the keys)
+            self.how.clear()
+            self.how.update(before)
+        else:
+            # the next run starts with the other keys
+            self.how["worked"] = False
+            write_json(MENU_FILE, self.how)
         self.result = "off"
 
     def other(self, what):

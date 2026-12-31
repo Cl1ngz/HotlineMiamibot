@@ -28,6 +28,11 @@ STAY_FOR = 0.25
 NAME_WITHIN = 3.0
 # known stairs that aren't there, this long after you came to a floor that's done: wrong, forgotten
 WRONG_AFTER = 3.5
+# ...but a floor's stairs don't always show in the memory (the test of Dec 31, level 8: down from the top, nothing seen,
+# "no enemy in sight" till the restart, 4 of 7 times): the known ones count then too. One of two missing isn't wrong
+# yet - only when there are BOTH of a floor's without it, or you stood on its spot for STOOD_ON s and nothing happened
+BOTH = 2
+STOOD_ON, ON_IT = 3.0, 12  # s, px
 
 
 class State:
@@ -50,6 +55,7 @@ class State:
         self.fresh = {}  # {(x, y): since when} stairs seen here a moment ago
         # the floor whose known stairs we've compared, at this visit
         self.checked = None
+        self.stood = None  # since when you stand on stairs that don't show
 
 
 state = State()
@@ -75,7 +81,7 @@ def closest(floor, spots):
     """The stairs of this floor by one of these spots, or None."""
     near = [
         (math.dist(xy, spot), xy)
-        for xy in state.exits.get(floor, ())
+        for xy in state.exits.get(floor) or known_exits(floor)
         for spot in spots
         if math.dist(xy, spot) < BY_STAIRS
     ]
@@ -132,14 +138,37 @@ def look(eyes, now):
     if not stay or state.checked == eyes.scene or now - eyes.arrived_at < WRONG_AFTER:
         return
     state.checked = eyes.scene
-    known = game.stairs_to.get(eyes.scene, {})
-    right = {name: to for name, to in known.items() if name in {key(xy) for xy in stay}}
-    if len(right) < len(known):
-        print(
-            f"\nSTAIRS that aren't here: {sorted(set(known) - set(right))} - forgot them"
+    if len(stay) >= BOTH:
+        forget(
+            eyes.scene, set(game.stairs_to.get(eyes.scene, {})) - set(map(key, stay))
         )
-        game.stairs_to[eyes.scene] = right
+
+
+def forget(floor, wrong):
+    """These stairs (names) aren't on this floor."""
+    known = game.stairs_to.get(floor, {})
+    wrong = sorted(set(known) & set(wrong))
+    if wrong:
+        print(f"\nSTAIRS that aren't here: {wrong} - forgot them")
+        game.stairs_to[floor] = {n: to for n, to in known.items() if n not in wrong}
         save_stairs(game.stairs_to)
+
+
+def stand_on(eyes, now):
+    """You stand where we go to, no stairs show there and nothing happens: there are none."""
+    to = state.on[1] if state.on is not None and state.on[0] == eyes.scene else None
+    if (
+        to is None
+        or eyes.still
+        or math.dist(to, eyes.you) > ON_IT
+        or any(math.dist(to, xy) < ON_IT for xy in eyes.exits)
+    ):
+        state.stood = None
+    elif state.stood is None:
+        state.stood = now
+    elif now - state.stood > STOOD_ON:
+        forget(eyes.scene, {key(to)})
+        state.stood = state.on = None
 
 
 def watch(eyes, now):
@@ -156,7 +185,11 @@ def watch(eyes, now):
         # (the next floor's - or this one's, from its start)
         state.men = state.men or bool(eyes.still)
         return
-    if state.link is not None and state.exits.get(eyes.scene):
+    stand_on(eyes, now)
+    seen = state.exits.get(eyes.scene) or (
+        now - eyes.arrived_at > UNLIT_AFTER and known_exits(eyes.scene)
+    )
+    if state.link is not None and seen:
         # (a floor's stairs are looked for when it's done: only then it's known by which you came)
         before, by, came = state.link
         mine = closest(eyes.scene, [came])
@@ -213,16 +246,32 @@ def pick(eyes, lit, now):
     """The stairs to go to now (x, y) of the lit ones - or of all of them, back on a floor done before - or None."""
     here = eyes.scene
     exits = sorted(eyes.exits)
+    # (the ones that don't show, too: see BOTH)
+    late = now - eyes.arrived_at > UNLIT_AFTER and now - eyes.cleared_at > UNLIT_AFTER
+    if not eyes.still and here == state.scene and late and not between(eyes, now):
+        exits = sorted(known_exits(here))
+        if not exits and lit:
+            # lit, but not for long enough to be sure of: away from where you came in
+            came = eyes.starts[-1] if eyes.starts else eyes.you
+            return max(lit, key=lambda xy: math.dist(xy, came))
     if not eyes.still and (
-        here != state.scene or between(eyes, now) or here not in state.exits
+        here != state.scene
+        or between(eyes, now)
+        or here not in state.exits
+        and not (late and exits)
     ):
         return None  # (just came, just lit: watch() has to see them first)
+    if not eyes.still and not late and len(known_exits(here)) > len(exits):
+        return None  # (one we know of doesn't show: a moment more for it)
     if eyes.still or here != state.scene or (len(exits) < 2 and not state.back):
         return lit[0] if lit else None
     usable = lit
     sure = not lit and now - eyes.arrived_at < UNLIT_NEW
-    if not lit and state.back and now - eyes.arrived_at > UNLIT_AFTER:
-        usable = exits if len(exits) > 1 or not sure else []
+    if state.back and late:
+        # (one lit and the other not in sight: that one may be the way home)
+        usable = exits if lit or len(exits) > 1 or not sure else []
+    elif late and len(exits) > len(lit) and len(lit) == 1:
+        usable = exits
     if not usable:
         return None
     far = {xy: to_do(here, xy, sure) for xy in usable}
@@ -243,6 +292,20 @@ def pick(eyes, lit, now):
     if state.on is None or state.on[0] != here or state.on[1] not in best:
         state.on = here, best[0]
     return state.on[1]
+
+
+def told(eyes):
+    """For the blackbox: the floor's ways out, seen and known, and where they lead."""
+    here = eyes.scene
+    if eyes.still or not (eyes.exits or game.stairs_to.get(here)):
+        return ""
+    known = " ".join(f"{n}>{to[:4]}" for n, to in game.stairs_to.get(here, {}).items())
+    return (
+        f"seen {' '.join(sorted(map(key, eyes.exits))) or 'none'}; known {known or 'none'}"
+        f"; came by {key(state.entry[here]) if state.entry.get(here) else '?'}"
+        f"; done {' '.join(f[:4] for f in state.done)}{' (back)' if state.back else ''}"
+        f"; to {key(eyes.stairs) if eyes.stairs else 'none'}"
+    )
 
 
 def way_out(eyes):

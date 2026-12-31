@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from core.path import blocked_cells, cell_of, middle, steps_map, steps_to
 from core.scenes import save_doors, save_solid
 
-from . import ahead, game, stealth
+from . import ahead, game, stealth, ways
 from .boxes import Plan
 from .config import REACH
 
@@ -30,6 +30,9 @@ OTHERS = 8.0  # s: the other rules' turn
 GO = 4.0  # s: on the way to the closest one, at most
 MOST_STEPS = 200  # cells
 SHUT_IN = 100  # px: the cells learned solid so near can shut you in
+# nobody left on the floor and you stand there all the same (the test of Dec 31, level 8: 4 of 7 times on the way down
+# from the top, 18 minutes once): to one of its stairs, the next time to the other
+EMPTY_FOR, LEAVE_FOR = 8.0, 8.0  # s
 TOLD = 0.3  # s: the reason in the status line this long (tools/blackbox.py reads it 10 times a second)
 
 
@@ -54,6 +57,7 @@ class State:
 
 
 state = State()
+leave = {"scene": None, "to": None, "till": -math.inf, "tries": 0}
 
 
 @dataclass
@@ -206,6 +210,32 @@ def shut_in(eyes, legs):
     return True
 
 
+def empty(plan, eyes, stood, now):
+    """Nobody left here (see EMPTY_FOR): the plan, or off to some stairs."""
+    if leave["scene"] != eyes.scene:
+        leave.update(scene=eyes.scene, till=-math.inf, tries=0)
+    if eyes.car is not None or eyes.boss_floor == eyes.scene:
+        return plan
+    if stood > EMPTY_FOR and now >= leave["till"]:
+        exits = sorted(ways.known_exits(eyes.scene))
+        if not exits:
+            return plan
+        if eyes.stairs in exits and leave["tries"] == 0:
+            exits = [eyes.stairs]
+        leave.update(to=exits[leave["tries"] % len(exits)], till=now + LEAVE_FOR)
+        leave["tries"] += 1
+        state.since = now
+        print(f"\nSTOOD {stood:.0f} s on an empty floor ({plan.text.strip()[:40]})")
+    if now >= leave["till"]:
+        return plan
+    far = math.dist(leave["to"], eyes.you)
+    return Plan(
+        goal=leave["to"],
+        close_enough=0,
+        text=f"STOOD TOO LONG: to the stairs {far:3.0f} away",
+    )
+
+
 def go_on(plan, eyes, hands, legs, now):
     """(see the top)"""
     done = (len(eyes.hidden), len(eyes.down_since), eyes.hand, eyes.scene)
@@ -214,7 +244,9 @@ def go_on(plan, eyes, hands, legs, now):
         state.__init__()
         state.spot, state.since, state.done = eyes.you, now, done
         state.going = going
-    if not eyes.still or now < hands.ready_at:
+    if not eyes.still:
+        return empty(plan, eyes, now - state.since, now)
+    if now < hands.ready_at:
         state.since = now
         return plan
     stood = now - state.since

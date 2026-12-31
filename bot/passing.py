@@ -45,7 +45,10 @@ tries = None  # core/tries.py, None: not counting
 history = None
 levels = None
 menu = None  # the Restart going on
-no_restart = set()  # floors whose menu has no line to start the level again
+# floors where the menu didn't start the level again: not there any more. On OFF_AFTER of them: nowhere (the test of
+# Dec 31: it failed in the tutorial, and then no level began again)
+no_restart = set()
+OFF_AFTER = 3
 goal = 0  # tries of each level the test wants, 0: no test
 only_menu = False  # hmbot.py --menu: the menu once, then stop
 off = False  # the menu doesn't work here: the tries count as they come
@@ -216,6 +219,11 @@ def release_r(now):
         r_up_at = None
 
 
+def passed_ever(name):
+    """Did any version of the bot pass this level?"""
+    return any(history.of(name, bot)["passed"] for bot in history.bots)
+
+
 def played(name):
     """How many tries this level has by this version."""
     return history.of(name)["tries"]
@@ -235,6 +243,9 @@ def restart_why(eyes, text, now):
         # (the log of Dec 31: out in the main menu, and the test sat there)
         return None
     name = level["name"] if level is not None else run.floors[0]
+    if level is not None and not level["ends"] and passed_ever(name):
+        # passed, and by no car: the tutorial, it ends by itself (no "again" in its menu)
+        return None
     fought = run.kills or tries.now.kills  # (not your flat, the shop)
     # nothing happens: from the start again, nobody sits by the test. With nobody left too (the logs, level 8: 268 s by
     # the way out, till the player walked him there), and with all the tries done, on the way to the next level
@@ -300,9 +311,11 @@ def step(eyes, now, there):
     if menu.result == "again":
         again_at = now
         tries.fresh(now)
-    elif menu.result == "not here":
+    elif menu.result == "not here" or (
+        menu.result == "off" and len(no_restart | {menu.scene}) < OFF_AFTER
+    ):
         no_restart.add(menu.scene)
-        say("TEST: no line to start again in this menu - I play on")
+        say("TEST: this floor's menu doesn't start the level again - I play on")
     else:
         off, hands_off = True, menu.result == "lost"
         say(
