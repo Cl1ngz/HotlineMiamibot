@@ -4,6 +4,7 @@
 # per frame, the walls and the enemies from the whole shelf.
 #
 #   top strip        = what the bot is doing right now (hmbot.py writes it to NOW_FILE)
+#   under it         = is tools/blackbox.py recording: a red dot, how long, how much - or NOT RECORDING
 #   red circle       = you
 #   green circle     = your crosshair (not every scene has one)
 #   orange square    = an enemy you can see, an outline = behind a wall, an orange X = knocked out
@@ -59,7 +60,7 @@ from core.weapons import find_goals, find_weapons, load_names  # noqa: E402
 
 SIZE = 420  # the map part, in pixels
 MARGIN = 15  # empty space inside the radar's edge
-TOP = 24  # strip at the top: what the bot is doing
+TOP = 42  # two lines at the top: what the bot is doing, is the blackbox recording
 TEXT = 22  # strip at the bottom: the numbers
 TABLE = (
     150  # the table with the pass rates, left of the map: this wide, a row this high
@@ -70,6 +71,9 @@ KEY_F8 = 0x42  # DirectInput's number for F8 - the table away / back
 NOW_FILE = "/tmp/hmbot_now.json"
 # older than this = the bot isn't running (or is stuck)
 BOT_OLD = 1.0
+# ...and the blackbox here, that it records (the same name is in bot/share.py)
+REC_FILE = "/tmp/hmbot_rec.json"
+REC_OLD = 4.0  # (a big look at the memory holds it up for a moment)
 SCAN_EVERY = 0.25  # the whole shelf (enemies, weapons, stairs, the car) this often - like the bot
 WALLS_EVERY = 2.0  # walls never move - read them this often
 NEW_FLOOR_JUMP = (
@@ -129,6 +133,42 @@ def read_bot():
     if time.time() - bot.get("time", 0) > BOT_OLD:
         return None
     return bot
+
+
+def read_rec():
+    """What the blackbox says of its recording, None: it doesn't run."""
+    try:
+        with open(REC_FILE) as f:
+            rec = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return rec if time.time() - rec.get("time", 0) < REC_OLD else None
+
+
+def rec_line(rec):
+    """(what the radar says of the recording, its colour)."""
+    if rec is None:
+        return "NOT RECORDING (python -m tools.blackbox --full)", (1, 0.75, 0.2)
+    seconds = int(rec.get("seconds", 0))
+    took = f"{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}"
+    if not rec.get("full"):
+        return f"REC {took}  only the last {rec.get('keep', 0):g} s", (1, 0.75, 0.2)
+    return f"REC {took}  {rec.get('bytes', 0) / 1e6:.0f} MB", (1, 0.3, 0.3)
+
+
+def draw_rec(cr):
+    """The line under the bot's: a full dot = it records, an empty one = it doesn't."""
+    rec = read_rec()
+    words, colour = rec_line(rec)
+    cr.set_source_rgb(*colour)
+    cr.set_line_width(1.5)
+    cr.new_path()
+    cr.arc(MARGIN + 4, 31, 4, 0, 2 * math.pi)
+    if rec is None:
+        cr.stroke()
+    else:
+        cr.fill()
+    text(cr, MARGIN + 14, 35, words, colour, 12)
 
 
 def look():
@@ -276,6 +316,8 @@ def on_draw(widget, cr):
         text(cr, MARGIN, 17, "bot: not running", (0.6, 0.6, 0.6), 12)
     else:
         text(cr, MARGIN, 17, "bot: " + bot.get("text", ""), (0.4, 1, 1), 12)
+
+    draw_rec(cr)
 
     try:
         seen = look()

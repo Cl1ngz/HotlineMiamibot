@@ -44,7 +44,7 @@ from collections import deque
 from datetime import datetime
 
 import core.hands as hands
-from bot.share import MAP_FILE, NOW_FILE
+from bot.share import MAP_FILE, NOW_FILE, REC_FILE
 from core.arrow import ArrowWatch
 from core.enemies import (
     find_aim,
@@ -380,6 +380,7 @@ class Recorder:
             deque()
         )  # (time, text) - text can have more lines: the sample's details
         self.file = None
+        self.next_sign = -math.inf
         if args.full:
             self.file = open(self.new_name("full"), "w")
             self.file.write(header("full recording"))
@@ -427,7 +428,28 @@ class Recorder:
         self.ring.clear()
         notify(f"saved {name}")
 
+    def sign(self, now):
+        """The radar shows it: we record. The file goes stale when we stop - in whatever way."""
+        if now < self.next_sign:
+            return
+        self.next_sign = now + SIGN_EVERY
+        data = {
+            "time": time.time(),
+            "full": self.file is not None,
+            "seconds": now - started,
+            "bytes": self.file.tell() if self.file else 0,
+            "keep": args.keep,
+        }
+        try:
+            with open(REC_FILE + ".new", "w") as f:
+                json.dump(data, f)
+            os.replace(REC_FILE + ".new", REC_FILE)
+        except OSError:
+            pass  # (only the radar's label: the recording goes on)
+
     def close(self, now, state):
+        if os.path.exists(REC_FILE):
+            os.remove(REC_FILE)
         if self.file:
             self.file.write(
                 "\n# at the end:\n" + "".join(f"#   {line}\n" for line in state)
@@ -638,6 +660,7 @@ last_guns = None  # the bot's map of the weapons last told (without what they're
 last_corner = None  # the corner the bot steps out from, last told
 CORNER_MOVED = 6  # another one: its spot moved this far
 FACING_AGAIN = 15.0  # s
+SIGN_EVERY = 0.5  # s
 last_thinks = (0, None)  # ms a plan, how many tries: the last told
 last_facing = ["", -math.inf]  # what the bot says of its reading the looks, when
 last_try = ""  # how the bot's last try of a floor ended (bot/passing.py)
@@ -672,6 +695,7 @@ signal.signal(signal.SIGINT, ask_stop)
 try:
     while not stop:
         now = time.monotonic()
+        rec.sign(now)
         events = []
         mem = Shelf(
             game

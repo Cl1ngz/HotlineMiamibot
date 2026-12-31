@@ -1,6 +1,7 @@
 # https://github.com/Cl1ngz/HotlineMiamibot
 # core/screen.py - a look at the screen itself: which line of the pause menu is chosen (bot/menu.py)
-#   chosen_line()   1, 2, 3... from the top, None: can't tell (no grim, another window, not a menu)
+#   chosen_line()   1, 2, 3... from the top, None: can't look (no grim, another shape of screen), NOT_THAT_MENU: there's
+#                   a picture, but not of the four lines a level's menu has (the flat's hasn't "Zacznij od nowa")
 # The game's memory shows nothing while the menu is up. grim takes the picture (Hyprland, sway) - without it the bot
 # counts its key presses only.
 import shutil
@@ -20,6 +21,7 @@ WIDE = (
 LETTERS = 0.10  # this much of a line has its colour (0.2-0.5 in the videos)
 SURE = 3.0  # ...and this many times more than any other line has
 OTHERS = 2  # so many other lines in the colour of the ones not chosen
+NOT_THAT_MENU = 0
 SCALE = "0.5"
 WAIT = 1.0  # grim answers in ~0.1 s
 
@@ -75,7 +77,10 @@ def chosen_line(image=None):
     best = max(range(len(LINES)), key=lambda i: chosen[i])
     rest = [i for i in range(len(LINES)) if i != best]
     if chosen[best] < LETTERS or any(chosen[best] < SURE * chosen[i] for i in rest):
-        return None
+        return NOT_THAT_MENU
     if sum(others[i] >= LETTERS for i in rest) < OTHERS:
-        return None
+        return NOT_THAT_MENU
+    if max(chosen[-1], others[-1]) < LETTERS:
+        # only three of them: the third is "Wyjdź" then
+        return NOT_THAT_MENU
     return best + 1

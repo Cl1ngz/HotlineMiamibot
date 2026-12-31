@@ -45,6 +45,7 @@ tries = None  # core/tries.py, None: not counting
 history = None
 levels = None
 menu = None  # the Restart going on
+no_restart = set()  # floors whose menu has no line to start the level again
 goal = 0  # tries of each level the test wants, 0: no test
 only_menu = False  # hmbot.py --menu: the menu once, then stop
 off = False  # the menu doesn't work here: the tries count as they come
@@ -227,6 +228,12 @@ def restart_why(eyes, text, now):
     run = tries.run
     if run is None or tries.now is None:
         return None
+    if tries.now.floor != eyes.scene or eyes.scene in no_restart:
+        return None
+    if level is None and not (tries.now.left or tries.now.kills):
+        # the flat, the shop: nobody was ever here. Its menu has no "Zacznij od nowa", the same steps end on "Wyjdź"
+        # (the log of Dec 31: out in the main menu, and the test sat there)
+        return None
     name = level["name"] if level is not None else run.floors[0]
     fought = run.kills or tries.now.kills  # (not your flat, the shop)
     # nothing happens: from the start again, nobody sits by the test. With nobody left too (the logs, level 8: 268 s by
@@ -235,11 +242,11 @@ def restart_why(eyes, text, now):
         tries.idle(now) > STUCK_FOR or now - tries.now.start > FLOOR_MOST
     )
     stuck = stuck or (cached.get("vain") or (None, 0))[1] >= VAIN_MOST
+    # (core/tries.py SETTLE: gone a moment ago, it doesn't know yet what that was)
+    sure = tries.gone is None
+    stuck = stuck and sure
     if played(name) >= goal:
         return "stuck" if stuck else None
-    sure = (
-        tries.gone is None
-    )  # (core/tries.py SETTLE: gone a moment ago, it doesn't know yet what that was)
     if level is not None and not run.whole:
         # dead on a later floor, or the bot was started in the middle: R only starts this floor again
         return "again" if sure else None
@@ -271,6 +278,7 @@ def holds(eyes, text, now):
             tries.finish(now, why)
         say("TEST: the level from its start, by the menu")
         menu = Restart(lambda seen: levels.begins(seen.scene, seen.you), say)
+        menu.scene = eyes.scene
     return step(eyes, now, True)
 
 
@@ -292,6 +300,9 @@ def step(eyes, now, there):
     if menu.result == "again":
         again_at = now
         tries.fresh(now)
+    elif menu.result == "not here":
+        no_restart.add(menu.scene)
+        say("TEST: no line to start again in this menu - I play on")
     else:
         off, hands_off = True, menu.result == "lost"
         say(

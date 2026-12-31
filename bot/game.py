@@ -31,6 +31,8 @@ from core.scenes import (
 from core.stairs import load_exits, load_outs
 from core.weapons import load_names
 
+from .timers import Timers
+
 # at the start wait this long for the crosshair (find_look picks the look chain by it)
 LOOK_WAIT = 3
 
@@ -89,11 +91,13 @@ turns = {}
 watch = None
 # where your ammo is, learned while playing when the chains don't read (core/ammo_watch.py)
 ammo_watch = None
+# the numbers the game's script keeps for each of them (bot/timers.py)
+timers = None
 
 
 def load():
     """Attach to the game and read the files - once, at the start."""
-    global mem, mem_rw, rules, bosses, only_shot, no_punch, fat, notices, harmless, deaf, all_round, roams, furniture, given_up, police, lasers, hosts, names, scenes, fake_doors, trust_full, solid, seethrough, boss_floors, bombs, exits, outs, stairs_to, turns, watch, ammo_watch
+    global mem, mem_rw, rules, bosses, only_shot, no_punch, fat, notices, harmless, deaf, all_round, roams, furniture, given_up, police, lasers, hosts, names, scenes, fake_doors, trust_full, solid, seethrough, boss_floors, bombs, exits, outs, stairs_to, turns, watch, ammo_watch, timers
     mem, regions, _static_regions = attach()
     mem_rw = open_rw()
     rules = load_rules()
@@ -125,6 +129,7 @@ def load():
     turns = load_turns()
     watch = ArrowWatch(mem, regions)
     ammo_watch = AmmoWatch(mem)
+    timers = Timers()
     if not rules:
         raise SystemExit(
             "no enemy rules yet - add one: python -m tools.enemy_tool look, then save N"

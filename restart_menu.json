@@ -27,5 +27,6 @@
  "tries": 4,
  "use_moves": 0,
  "use_confirm": 0,
- "worked": true
+ "worked": true,
+ "seen": true
 }

@@ -31,13 +31,10 @@ STEPS, RUNS, SLANTS = 108, 3, 4
 EARLY = 0.05
 OFF = 5  # px: waiting this far off the cell's middle: back to it
 MOVE = 0.0005  # a step for nothing costs this, else it goes to and fro waiting
-# --- a policeman: he looks where he walks, so far; a step in his look costs so much
-CONE = math.radians(65)  # (the logs: 1 s 18-110 degrees off his way, unseen)
-# (how far, how likely he gets you in a second there), and closer than BESIDE_HIM whichever way he looks (the log of
-# Dec 29: 60-200 px in front of him dead in 0.2-0.4 s, 11 times; from 200 on hardly ever)
-SIGHT = (200, 2.5), (300, 0.4)
-SEES = 300
-BESIDE_HIM, BY_HIM = 52, 2.0
+# --- a policeman sees so far, all round him, not through glass, and gets you so likely in a second of that (the logs of
+# Dec 29 and 30: 12 tries of 12 over 0.5-1.6 s after he had a free line, he 26-170 px away and going any way, 60-100 degrees
+# off mostly - and 40 times through glass for 0.1-1.2 s, nothing. The cone of 65 degrees here till then: wrong)
+SEES, A_SECOND = 290, 2.0
 LATELY = 0.25  # s: his way over this long
 WALKED = 20  # px/s
 JUMP = 40  # px: another one's card
@@ -224,14 +221,10 @@ def goal_of(eyes):
     return None
 
 
-def looked(floor, xy, look):
-    """How likely he gets you in a second in each cell - he's there and looks that way."""
-    much = np.zeros((floor.h, floor.w), dtype=np.float32)
-    for reach, a_second in SIGHT:
-        there = stealth.look_from(floor, xy, look, CONE, True, reach, bullets=True)
-        much = np.maximum(much, there * np.float32(a_second))
-    by = np.hypot(floor.X - xy[0], floor.Y - xy[1]) < BESIDE_HIM
-    return np.where(by & stealth.view_from(floor, xy)[0], np.float32(BY_HIM), much)
+def looked(floor, xy):
+    """How likely he gets you in a second in each cell - he's there."""
+    seen = stealth.look_from(floor, xy, True, SEES, bullets=True, glass=True)
+    return seen * np.float32(A_SECOND)
 
 
 def other_stairs(eyes, floor, goal, you):
@@ -287,7 +280,7 @@ def from_end(floor, walls, steps, now):
         for walker in walkers:
             there = walker.at(late + t * TICK)
             if there is not None:
-                look = np.maximum(look, looked(floor, *there))
+                look = np.maximum(look, looked(floor, there[0]))
         looks.append(look * np.float32(STEP) + a_step)
     out = np.full(
         (many + SLANTS + 1, floor.h + 2, floor.w + 2), stealth.BIG, dtype=np.float32
@@ -331,13 +324,13 @@ def search(eyes, you, goal, now):
         for walker in walkers:
             there = walker.at(clock + t * TICK)
             if there is not None and math.dist(there[0], you) < SEES + AHEAD * CELL:
-                looks[t] += looked(floor, *there)
+                looks[t] += looked(floor, there[0])
     for card in rounds.state.free:
         man = state.men.get(card)
         if man is None or math.dist(man.xy, you) > SEES + AHEAD * CELL:
             continue
-        for t, (xy, look) in enumerate(stealth.foresee(eyes, man, AHEAD)):
-            looks[t] += looked(floor, xy, look)
+        for t, (xy, _) in enumerate(stealth.foresee(eyes, man, AHEAD)):
+            looks[t] += looked(floor, xy)
     looks = [look * np.float32(STEP) for look in looks]
     walls = floor.wall + other_stairs(eyes, floor, goal, you)
     row, column = floor.at(you)

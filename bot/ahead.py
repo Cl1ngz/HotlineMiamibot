@@ -42,9 +42,10 @@ from core.ahead import (
     WAITER,
 )
 from core.path import CELL, cell_of
+from core.walls import pane_lines
 from core.weapons import gun_frame, held_rank, pictures
 
-from . import arsenal, duds, game, loadout, peek
+from . import arsenal, duds, game, loadout, minds, peek, posts
 from .act import AUTO_GAP, READY, READY_UNKNOWN, gun_gap
 from .config import EMPTY_HANDS, LOOK_AHEAD
 
@@ -109,8 +110,9 @@ BY_IT = 28  # px: by him, by the weapon - core/ahead.c takes it, sits on him fro
 # the fat man (addresses.json "fat") falls 2.2 s after a round in him at the latest: older ones missed. As many of the
 # rounds that would kill another get him (core/ahead.c FAT_HURT)
 BLED_MOST, FAT_HURT = 2.4, 0.5
-# one look at you (every 1-30 frames, calm), and he sees you: so likely - by who he is in addresses.json "notices"
-NOTICES = {"gun": 0.35, "blade": 0.75, "dog": 1.0, "sit": 1.0, "idle": 0.0}
+# he has a free line to you and looks: he minds you, so likely (bot/minds.py) - by who he is in addresses.json "notices"
+NOTICES = {"gun": 0.9, "blade": 0.95, "dog": 0.55, "sit": 1.0, "idle": 0.0}
+NOBODYS = minds.Mind()
 KINDS = {
     "gun": GUN,
     "blade": BLADE,
@@ -182,8 +184,9 @@ def floor_tables(eyes):
     shut.sort(key=lambda box: math.dist(box[:2], eyes.you))
     shut = sorted(shut[:32])
     screens = eyes.screens
+    panes = pane_lines(eyes.windows)
     key = (eyes.scene, eyes.area, frozenset(blocked), tuple(lines), tuple(shut))
-    key += (tuple(screens),)
+    key += (tuple(screens), tuple(panes))
     if key[:3] != kept.key[:3]:
         kept.floor += 1
     if key != kept.key:
@@ -207,6 +210,8 @@ def floor_tables(eyes):
             np.array(doors, dtype=np.float32).reshape(-1, 4),
             ahead.walls_table(screens),
             len(screens),
+            ahead.walls_table(panes),
+            len(panes),
         )
     return kept.tables
 
@@ -338,12 +343,17 @@ def men_of(eyes, state, foresee, you, now, ticks):
         if man.kind == "sit" and after:
             one.state = RISES  # (0.1 s and he's up and at you - not one asleep)
         one.look = man.look if man.look is not None else 0.0
-        # (his card doesn't say where he looks and he stands: he may look anywhere)
-        blind = man.look is None or not man.known and man.speed <= WALKED
-        one.cone = math.pi if blind else man.cone
+        one.cone = math.pi  # (they see all round: bot/minds.py)
         one.reach = 600 if man.waits else ROOTED if man.rooted else man.sees
         one.seen = man.seen
-        one.notices = eyes.notices.get(card, NOTICES[man.kind])
+        minds_you = eyes.notices.get(card, NOTICES[man.kind])
+        if man.post:
+            to_you = math.atan2(you[1] - man.xy[1], you[0] - man.xy[0])
+            minds_you = posts.minds(state.scene, man.xy, to_you, minds_you)
+        soon = game.timers.next_look(card) if game.timers and not after else None
+        mind = man.mind or NOBODYS
+        odds, one.lit, one.notices = minds.tells(mind, minds_you, soon)
+        one.looked[:] = odds
         # (at the end of his way, looking round. The game's own speed of him is 0 on his way too: his steps tell)
         there = after and (not man.open or stands) and man.speed < WALKED
         one.to_x, one.to_y = man.xy if there else man.was or you
@@ -397,7 +407,6 @@ def men_of(eyes, state, foresee, you, now, ticks):
             # he never comes: out of your line he only waits for you, his look on the way you went
             on_to_you = man.after is not None
             one.kind, one.state = WAITER, CHARGES if on_to_you and man.open else CALM
-            one.cone = math.pi if on_to_you else one.cone
     for i, card in enumerate(lying, len(cards)):
         one = men[i]
         one.x, one.y = rests_at(eyes, card, now)
@@ -517,7 +526,8 @@ def work(world, table, _alive):
 def ask(eyes, hands, you, now, state, foresee, toward, calls=False):
     """Look for the best plan. toward: the table of the cells' steps to what we want next. calls: may it be a shot to call
     them?"""
-    blocked, walls, nwalls, doors, screens, nscreens = floor_tables(eyes)
+    tables = floor_tables(eyes)
+    blocked, walls, nwalls, doors, screens, nscreens, panes, npanes = tables
     men, cards, keep = men_of(eyes, state, foresee, you, now, 30)
     hand, shots, gap, sure = in_hand(eyes, now)
     waited = max(0.0, now - state.waits)
@@ -554,6 +564,8 @@ def ask(eyes, hands, you, now, state, foresee, toward, calls=False):
         ndoors=len(doors),
         screens=ahead.floats(screens),
         nscreens=nscreens,
+        panes=ahead.floats(panes),
+        npanes=npanes,
         x=you[0],
         y=you[1],
         vx=peek.state.speed[0],
@@ -617,7 +629,7 @@ def ask(eyes, hands, you, now, state, foresee, toward, calls=False):
         if kept.last is not None and same(kept.last, what, who, cards, x, y, mode):
             row.bonus += KEEP + min(KEEPS, KEEP_RISK * kept.told.get("risk", 0.0))
     # (all C reads must stay alive till it's done)
-    alive = (blocked, walls, doors, men, keep, bullets, seconds)
+    alive = (tables, men, keep, bullets, seconds)
     future = worker.submit(work, world, table, alive)
     if WAITS:
         future.result()

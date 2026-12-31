@@ -19,7 +19,11 @@ SAME = 12  # px: the same way
 ON_IT = 26  # px: he is where his round says
 OFF_FOR = 0.4  # s: not there so long: he left it (after you)
 CLOCK_OFF = 1.2  # s: our clock can be this wrong (the first of them seen late)
+# ...and after a try that began with them in already: 2 s and more (the log of Dec 30, 5 tries of 9: taken for five new
+# ones the bot then had to get past too, it ran to and fro till the real ones came)
+LATEST, HISTORY = 25.0, 0.6
 CLOCK_STEP = 0.12  # s: less isn't worth a new plan
+STARTS_BY = 3  # steps: he sets out at the same time
 LONG = 2.5  # s: a shorter look at him teaches nothing
 RUNS = 135  # px/s: nobody's round, he's after you
 ON = 25.0  # s: a round goes on so long: from the spot he comes back to
@@ -110,36 +114,15 @@ def watch(men, now):
     if not state.walkers:
         state.free = list(men)
         return False
-    # which spot of which round is he at: how far our clock is off (two pairs on the same round: the closest time)
-    offs = []
-    for card in men:
-        seen = state.seen[card]
-        if len(seen) < 8 or late - seen[-8][0] > 0.6:
-            continue
-        (t, *here), (before, *back) = seen[-1], seen[-8]
-        steps = max(1, round((t - before) / EVERY))
-        if math.dist(here, back) < 8:
-            continue
-        for walker in state.walkers:
-            i = int(round((late - walker.born) / EVERY))
-            low, high = max(steps, i - 12), min(len(walker.way), i + 13)
-            if low >= high:
-                continue
-            off = np.hypot(*(walker.way[low:high] - here).T)
-            off = off + np.hypot(*(walker.way[low - steps : high - steps] - back).T)
-            best = int(off.argmin())
-            if off[best] < SAME:
-                offs.append((low + best - i) * EVERY)
-    if offs:
-        off = sorted(offs)[len(offs) // 2]
-        if CLOCK_STEP < abs(off) <= CLOCK_OFF:
-            state.since -= off
-            late += off
-            state.seen = {
-                card: [(t + off, x, y) for t, x, y in seen]
-                for card, seen in state.seen.items()
-            }
-            news = True
+    off = clock_off(men, late)
+    if off is not None and abs(off) > CLOCK_STEP:
+        state.since -= off
+        late += off
+        state.seen = {
+            card: [(t + off, x, y) for t, x, y in seen]
+            for card, seen in state.seen.items()
+        }
+        news = True
     # who isn't on his round, and who's on none
     left, free = {}, set(men)
     for n, walker in enumerate(state.walkers):
@@ -154,6 +137,44 @@ def watch(men, now):
     news |= sum(late - t > OFF_FOR for t in left.values()) != len(off_round(late))
     state.gone, state.free = left, list(free)
     return news
+
+
+def clock_off(men, late):
+    """How far off our clock is (s to add), by where they all are on the rounds we know: the closest time most of them
+    fit. None: no idea."""
+    fits = []
+    for card in men:
+        seen = [one for one in state.seen[card] if late - one[0] < HISTORY]
+        if len(seen) < 6 or math.dist(seen[0][1:], seen[-1][1:]) < 8:
+            continue
+        (t, *here), (before, *back) = seen[-1], seen[0]
+        steps = max(1, round((t - before) / EVERY))
+        his = set()
+        for walker in state.walkers:
+            way = walker.way
+            off = np.hypot(*(way[steps:] - here).T)
+            off = np.maximum(off, np.hypot(*(way[:-steps] - back).T))
+            at = walker.born + (np.flatnonzero(off < SAME) + steps) * EVERY - late
+            his |= {round(one / EVERY) for one in at}
+        if his:
+            fits.append(his)
+    if not fits:
+        return None
+    most = int(LATEST / EVERY)
+    votes = {
+        off: sum(any(off + near in his for near in (-1, 0, 1)) for his in fits)
+        for his in fits
+        for off in his
+        if -CLOCK_OFF / EVERY <= off <= most
+    }
+    if not votes:
+        return None
+    best = max(votes.values())
+    # (one of them alone fits in more than one place: the closest)
+    off = min((off for off, many in votes.items() if many == best), key=abs)
+    if best == 1 and len(fits) > 1:
+        return None
+    return off * EVERY
 
 
 def off_round(late):
@@ -194,6 +215,7 @@ def learn(rounds, born, way):
         old = np.array(one["way"], dtype=float)
         for start in one["born"]:
             shift = int(round((born - start) / EVERY))
+            shift = 0 if -STARTS_BY <= shift < 0 else shift
             if shift < 0 or shift + 10 > len(old):
                 continue
             many = min(len(old) - shift, len(way))
@@ -211,6 +233,11 @@ def learn(rounds, born, way):
         if np.hypot(*(old[:many] - way[:many]).T).max() < SAME:
             one["born"].insert(bisect_left(one["born"], born), round(born, 2))
             return True
+        # (somewhere along it, our clock was wrong: nothing new)
+        for shift in range(1, len(old) - 10):
+            many = min(len(old) - shift, len(way))
+            if np.hypot(*(old[shift : shift + many] - way[:many]).T).max() < ON_IT:
+                return False
     if born > 0.5 and rounds:
         # (seen from the middle of it on - nor one who comes out of a fight)
         return False

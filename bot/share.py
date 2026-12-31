@@ -16,6 +16,8 @@ CONE = math.radians(40)  # the cone on the radar: this wide
 CONE_RAYS = 24
 # the floor as the bot sees it, for tools/blackbox.py - written when it changes (the same name is there)
 MAP_FILE = "/tmp/hmbot_map.json"
+# the blackbox's sign of life for the radar: it records, how long, how much (the same name is in tools/radar.py)
+REC_FILE = "/tmp/hmbot_rec.json"
 
 
 def status(text):

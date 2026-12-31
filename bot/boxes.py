@@ -199,6 +199,8 @@ class Eyes:
     ammo_at: float = -math.inf
     # since when the gun in your hand is this one (see.py NUMBER_LATE)
     gun_at: float = -math.inf
+    # this frame's photo of the game's memory (core/shelf.py)
+    shelf: object = None
     # the target lies and nobody else stands close: sit on him (see.py EXEC_CLEAR)
     exec_ok: bool = False
     behind_door_at: float = -math.inf

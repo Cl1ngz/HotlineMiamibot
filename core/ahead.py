@@ -40,7 +40,8 @@ class Man(Structure):
         ("look", c_float),
         ("cone", c_float),
         ("reach", c_float),
-        ("seen", c_float),
+        ("looked", c_float * 30),
+        ("lit", c_uint32),
         ("to_x", c_float),
         ("to_y", c_float),
         ("speed", c_float),
@@ -99,6 +100,8 @@ class World(Structure):
         ("ndoors", c_int32),
         ("screens", POINTER(c_float)),
         ("nscreens", c_int32),
+        ("panes", POINTER(c_float)),
+        ("npanes", c_int32),
         ("x", c_float),
         ("y", c_float),
         ("vx", c_float),
@@ -145,7 +148,7 @@ class Plan(Structure):
     ]
 
 
-SPOT, SPOTS, RULES = 1 / 15, 21, 88  # (as in core/ahead.c)
+SPOT, SPOTS, RULES = 1 / 15, 21, 90  # (as in core/ahead.c)
 
 
 def build():

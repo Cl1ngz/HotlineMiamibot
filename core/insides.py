@@ -9,9 +9,12 @@
 #   +0x98 frame   +0xA0 picture   +0xB4 gone
 # card +0x0 -> the shape, 0x6D0 bytes: its box, the box's corners, the squares of the
 #   map it touches. No look and no state in there
-# card +0x8 -> the script's own numbers, 0x9C8 bytes: what the level's script calls
-#   "alert", "reload"... must be there. (35 such blocks in the photos, every one a whole
-#   number of 0x9C8 from the others. What's inside nobody has seen yet.)
+# card +0x8 -> the script's own numbers, 0x9C8 bytes: a place for each name the script
+#   uses (+0x18 to +0x90C, the same place for the same name in all of them), empty when
+#   this kind has no such number. The place leads to a small cell, 8 bytes apart from the
+#   next, and that one to the box - two links, not one: the logs till Dec 30 looked only
+#   behind the first and never saw one of them. From +0x928 on GameMaker's own ones, one
+#   link each
 # a script's number is a box of 16 bytes: BOX, its kind (1 whole, 2 double), the number
 #   at +8 - the look's X and Y (core/hands.py SLOT_HEAD) are two of them
 import math
@@ -30,6 +33,9 @@ LOWEST, HIGHEST = 0x10000, 0xFFFF0000  # a link leads between these
 TRY_NEW = 24  # links not known yet looked behind in one photo
 TRY_ROWS = 2  # ...and how many of them looked at as a row of links
 ROW = 0x280  # a row: this long at most
+FIRST, LAST = 0x18, 0x910  # the script's own names
+HOPS = 3  # so many links from a place to its box at most
+CELL = 16  # bytes looked at behind a link: its first two words may lead on
 GIVE_UP = 3  # no box behind it so many times: not looked again
 AGAIN = 200  # ...for so many photos (a number may get its box later)
 
@@ -94,6 +100,49 @@ def link(data, offset):
     return struct.unpack_from("<I", data, offset)[0]
 
 
+def way_to_box(mem, at, hops=HOPS):
+    """Which word to follow at each stop from this address to a box - () it's one itself,
+    None: there's none near."""
+    data = whole(mem, CELL, at)
+    if data is None:
+        return None
+    words = struct.unpack_from("<II", data)
+    if words[0] == BOX:
+        return ()
+    for n, there in enumerate(words) if hops else ():
+        if LOWEST <= there < HIGHEST and there % 4 == 0:
+            way = way_to_box(mem, there, hops - 1)
+            if way is not None:
+                return (n, *way)
+    return None
+
+
+def down(mem, at, way):
+    """The address at the end of that way, None: it breaks off."""
+    for n in way:
+        data = whole(mem, 4, at + 4 * n)
+        if data is None:
+            return None
+        at = struct.unpack("<I", data)[0]
+    return at
+
+
+def script_of(mem, card):
+    """The script's block of the thing at `card`, None: it has none."""
+    at = whole(mem, 4, card + SCRIPT_AT)
+    return whole(mem, SCRIPT, struct.unpack("<I", at)[0]) if at else None
+
+
+def number_at(mem, script, place, way):
+    """The number the script keeps under that name (place) - None: no such one here."""
+    first = link(script, place)
+    if not LOWEST <= first < HIGHEST:
+        return None
+    at = down(mem, first, way)
+    box = None if at is None else read_box(mem, at)
+    return None if box is None else box_value(box)
+
+
 class Reader:
     """Reads things and learns meanwhile which of the script's links lead to a box (the
     same ones for every thing) - straight, or through a row of links."""
@@ -101,6 +150,7 @@ class Reader:
     def __init__(self):
         self.boxed = set()  # the links straight to a box
         self.rows = set()  # the links to a row of links to boxes
+        self.ways = {}  # {offset: the way from its link to the box}
         self.vain = {}  # {offset: how many times nothing was there}
         self.photos = 0
 
@@ -123,6 +173,12 @@ class Reader:
             if offset in self.rows:
                 self.read_row(mem, offset, at, found)
                 continue
+            if offset in self.ways:
+                there = down(mem, at, self.ways[offset])
+                box = None if there is None else read_box(mem, there)
+                if box is not None:
+                    found[offset] = box
+                continue
             if offset not in self.boxed:
                 if tries == 0 or self.vain.get(offset, 0) >= GIVE_UP:
                     continue
@@ -132,6 +188,11 @@ class Reader:
                 found[offset] = box
                 self.boxed.add(offset)
             elif offset not in self.boxed:
+                way = way_to_box(mem, at) if FIRST <= offset < LAST else None
+                if way:
+                    self.ways[offset] = way
+                    found[offset] = read_box(mem, down(mem, at, way))
+                    continue
                 self.vain[offset] = self.vain.get(offset, 0) + 1
                 if rows > 0 and self.vain[offset] == 1:
                     rows -= 1

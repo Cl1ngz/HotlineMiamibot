@@ -224,6 +224,9 @@ class Tries:
                     self.follow(self.now, self.last, self.seen_at)
             elif self.gone is not None and now - self.gone.back_at >= self.settle:
                 self.judge(look)
+            if self.now is not None and gap >= GAP:
+                # the score screen isn't "nothing happens": 53 s of it once, and then "stuck" in the flat (Dec 31)
+                self.now.idle_at += gap
             if self.gone is None and (away or renamed):
                 self.gone = self.leave(now, look, gap, away)
         self.last, self.seen_at, self.hidden_at = look, now, None

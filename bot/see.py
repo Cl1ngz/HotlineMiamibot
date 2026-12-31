@@ -1050,6 +1050,7 @@ def see(eyes, now):
             eyes.enemies.add(card)
 
     # you - moved far in one frame = you just came (a new floor, or again after a death)
+    eyes.shelf = shelf
     me = find_me_card(shelf)
     if me is None:
         raise OSError("no player found")
@@ -1150,7 +1151,13 @@ def see(eyes, now):
             if game.ammo_watch.update(now, new_gun, shot, full):
                 eyes.ammo = None
             ammo = game.ammo_watch.ammo()
-            if ammo == 0 and not eyes.ammo:
+            named = None
+            if game.timers is not None:
+                # ...or the number under the script's own name for it (bot/timers.py)
+                named = game.timers.ammo(shelf, me, game.ammo_watch.address, ammo)
+            if named is not None:
+                ammo = named
+            elif ammo == 0 and not eyes.ammo:
                 # 0 in a gun you just took, never seen going down to it: not this gun's number (a moved place reads 0
                 # too). Really empty: two dry presses tell (hmbot.py)
                 ammo = None

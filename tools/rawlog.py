@@ -16,14 +16,27 @@ import struct
 from collections import deque
 
 from core.enemies import INSTANCE, RECORD
-from core.insides import SCRIPT, Photo, Reader
+from core.insides import (
+    CELL,
+    FIRST,
+    HIGHEST,
+    LAST,
+    LOWEST,
+    SCRIPT,
+    Photo,
+    Reader,
+    links,
+    script_of,
+    whole,
+)
 
 NEAREST, NEAR = 6, 350  # so many enemies, this close to you
 READ_EVERY = 0.1  # s between two photos of one
 YOU_EVERY = 0.2
 EVERY = 2.0  # s: a line of one with nothing going on
 BEFORE, AFTER = 1.0, 1.0  # s around a moment
-RATE, BURST = 6000, 60000  # bytes: a second, at once
+RATE, BURST = 9000, 90000  # bytes: a second, at once
+DUMPS = 2  # of so many of each kind: all that's behind each of the script's places
 TURN, STEP = 25, 15  # degrees; px/s: a turn, the slowest walk
 RUNS = 88
 # not worth a line when they change: x and y copied, the shape's place on the map
@@ -136,6 +149,7 @@ class RawLog:
         self.reader = Reader()
         self.them = {}
         self.left, self.when = BURST, None  # bytes we may write now
+        self.told = {}  # {kind: how many of them dump() has written}
 
     def frame(self, now, mem, enemies, me, you, shot):
         """enemies = {card: (x, y)}, me = your card, shot = a click -> lines"""
@@ -158,6 +172,9 @@ class RawLog:
                 one = self.them[card] = Watched(photo.id)
             why = "shot" if shot else self.moment(one, photo, now)
             one.at = now
+            if self.told.get(photo.kind, 0) < DUMPS:
+                self.told[photo.kind] = self.told.get(photo.kind, 0) + 1
+                lines.append(dump(mem, card, photo.kind))
             one.kept.append((now, photo))
             if why:
                 one.till = now + AFTER
@@ -207,6 +224,25 @@ class RawLog:
             one.written, one.wrote_at = photo, now
             lines.append(text)
         return lines
+
+
+def dump(mem, card, kind):
+    """What's behind each place of the script's block, as it is - to see how the way to the
+    numbers goes, should Reader not find it: vars <card> k<kind> <place>:<16 bytes>, and
+    after > the 16 bytes behind each of its first two words."""
+    script, told = script_of(mem, card), []
+    for place, at in links(script) if script else ():
+        if not FIRST <= place < LAST:
+            continue
+        cell = whole(mem, CELL, at)
+        if cell is None:
+            continue
+        behind = []
+        for there in struct.unpack_from("<II", cell):
+            data = whole(mem, CELL, there) if LOWEST <= there < HIGHEST else None
+            behind.append(data.hex() if data else "-")
+        told.append(f"{place:x}:{cell.hex()}>{'>'.join(behind)}")
+    return f"vars {card:#x} k{kind:#x} " + " ".join(told)
 
 
 def angles(card):

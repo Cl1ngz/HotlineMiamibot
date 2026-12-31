@@ -25,7 +25,7 @@ from core.hands import (
     release_left,
 )
 from core.history import read_json, write_json
-from core.screen import chosen_line
+from core.screen import NOT_THAT_MENU, chosen_line
 
 from . import game
 
@@ -44,12 +44,15 @@ OUT_WAIT = 1.0  # after an ESC out of the menu
 OUT_SURE = 0.4  # back this long (the walls are read again every 0.25 s)
 OUT_MOST = 2
 SILENT_MOST = 2  # every kind of steps tried this often before "the choice doesn't move"
+LOOK_AGAIN, LOOKS_MOST = 0.2, 3  # s: the menu still slides in, so many more looks
+STRANGE = "another menu than in a level"
 MOVED = 64  # you stand this far from where you opened it: the level started again
 
 
 class Restart:
     """One go at the menu. step() every frame till result: "again" (the level started), "off" (it doesn't work, you're
-    in the game), "lost" (it doesn't work and you're not back: the bot must not click now).
+    in the game), "lost" (it doesn't work and you're not back: the bot must not click now), "not here" (another menu
+    than in a level: nothing chosen, you're in the game).
     """
 
     def __init__(self, begins, say):
@@ -59,7 +62,9 @@ class Restart:
         )  # begins(eyes): do you stand where the level starts?
         self.how = read_json(MENU_FILE, {})
         self.now, self.there, self.eyes = 0.0, True, None
+        self.scene = None  # where it was opened
         self.held = None
+        self.saw = False  # (core/screen.py knew the line that was chosen)
         self.result = None
         self.script = self.play()
 
@@ -116,11 +121,13 @@ class Restart:
 
     def play(self):
         """The whole thing."""
+        how = None
         for go in range(self.how.get("tries", 0)):
             how = yield from self.go()
             if how == "again":
-                if not self.how.get("worked"):
-                    self.how["worked"] = True
+                seen = self.saw or self.how.get("seen", False)
+                if not self.how.get("worked") or seen != self.how.get("seen", False):
+                    self.how.update(worked=True, seen=seen)
                     write_json(MENU_FILE, self.how)
                 self.result = "again"
                 return
@@ -128,6 +135,9 @@ class Restart:
             if not (yield from self.out()):
                 self.result = "lost"
                 return
+        if how == STRANGE:
+            self.result = "not here"
+            return
         # the next run starts with the other keys
         self.how["worked"] = False
         write_json(MENU_FILE, self.how)
@@ -171,8 +181,17 @@ class Restart:
         was, silent = None, 0
         for _ in range(STEPS_MOST):
             line = chosen_line()
+            for _ in range(LOOKS_MOST):
+                if line != NOT_THAT_MENU:
+                    break
+                yield from self.wait(LOOK_AGAIN)
+                line = chosen_line()
+            if line == NOT_THAT_MENU and self.how.get("seen"):
+                # the look knew the menu before: this is another one - never confirm what may be "Wyjdź"
+                return STRANGE
             self.say(f"the menu: line {line or '? (I count on my steps)'}")
-            if line is None or line == goal:
+            self.saw = bool(line)
+            if not line or line == goal:
                 return None
             if line == was:
                 silent += 1
