@@ -16,21 +16,21 @@
     "fire": "0x29",
     "range": 200,
     "ammo": 6,
-    "enemy": ["0x72"]
+    "enemy": ["0x72", "0x26b"]
   },
   "2": {
     "name": "Golf Club",
     "kind": "melee",
     "hand": ["0x16", "0x506"],
     "rank": 3,
-    "enemy": ["0x6f"]
+    "enemy": ["0x6f", "0x266"]
   },
   "3": {
     "name": "Lead Pipe",
     "kind": "melee",
     "hand": "0xF",
     "rank": 2,
-    "enemy": ["0x6e"]
+    "enemy": ["0x6e", "0x267"]
   },
   "4": {
     "name": "Baseball Bat",
@@ -38,14 +38,14 @@
     "hand": "0x13",
     "rank": 1,
     "throw_wait": 0.1,
-    "enemy": ["0x70"]
+    "enemy": ["0x70", "0x265"]
   },
   "5": {
     "name": "Knife",
     "kind": "melee",
     "hand": "0x6D",
     "rank": 5,
-    "enemy": ["0x3c"]
+    "enemy": ["0x3c", "0x269"]
   },
   "6": {
     "name": "Double Barrel",
@@ -55,7 +55,7 @@
     "fire": ["0x5f", "0x60", "0x150", "0x151"],
     "range": 200,
     "ammo": 2,
-    "enemy": ["0x5e"]
+    "enemy": ["0x5e", "0x268"]
   },
   "7": {
     "name": "Silenced Pistol",
@@ -64,7 +64,7 @@
     "hand": "0x89",
     "fire": "0x8b",
     "ammo": 13,
-    "enemy": ["0x8a"]
+    "enemy": ["0x8a", "0x26f"]
   },
   "8": {
     "name": "Katana",

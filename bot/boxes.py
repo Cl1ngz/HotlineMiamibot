@@ -34,6 +34,10 @@ class Eyes:
     hard_blocked: set = field(default_factory=set)
     # the walls' and the glass's cells alone, without the cells learned solid (walk.py WALLED_IN)
     box_blocked: set = field(default_factory=set)
+    # {floor: the cells you've stood in, this try}: no walls there, whatever the boxes say. Only cells a wall or a
+    # thing of our map shuts (maybe_wrong) - a bomb door or the stairs you came by stay shut
+    trodden: dict = field(default_factory=dict)
+    maybe_wrong: set = field(default_factory=set)
     weapons: list = field(default_factory=list)
     # the map of the guns (bot/arsenal.py): the ones that left your hand on this floor [(x, y, frame, shots)], the
     # one that just left it (frame, when, shots) - it lands a moment later, the guns on the floor at the last scan
@@ -208,6 +212,7 @@ class Eyes:
     exec_ok: bool = False
     behind_door_at: float = -math.inf
     behind_door_of: int | None = None
+    behind_door_box: tuple | None = None
     door_in_way: bool = (
         False  # a door close to the line from you to him: a shot may hit it
     )
@@ -433,6 +438,8 @@ class Plan:
     use: bool = False  # at the goal tap LMB on it (what the arrow points at)
     # throw what you hold at the target once he's in THROW_RANGE (an empty gun, a bat at a gunman)
     throw: bool = False
+    # ...a loaded gun too: he's closer than its barrel (bot/stealth.py at_his_head)
+    even_loaded: bool = False
     # standing still on purpose, waiting for someone: no idle LMB taps (a swing at the air when he comes)
     stand: bool = False
     # at the goal tap SPACE: sit on the one who fell there (decide.py FINISH_FOR)

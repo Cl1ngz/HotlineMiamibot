@@ -33,6 +33,10 @@ WRONG_AFTER = 3.5
 # yet - only when there are BOTH of a floor's without it, or you stood on its spot for STOOD_ON s and nothing happened
 BOTH = 2
 STOOD_ON, ON_IT = 3.0, 12  # s, px
+# a new floor's name is made of its walls, and while they're still being read it's a wrong one for a moment (the log of
+# Dec 31: 0.26 s, so nobody knew by which stairs the bot had come - and on its way home it went up and down between two
+# floors for 55 minutes): a floor that didn't last this long wasn't one
+BLINK = 1.0
 
 
 class State:
@@ -42,6 +46,7 @@ class State:
             maxlen=400
         )  # [(when, where)] on this floor, the last seconds
         self.came_at = -math.inf  # eyes.arrived_at when this floor began for us
+        self.since = -math.inf  # ...and when we first had this name for it
         self.done = []  # the floors with nobody left, in the order you did them
         self.exits = {}  # {floor: {(x, y), ...}} its stairs
         # {floor: (x, y)} the stairs you first came by, None: not by stairs
@@ -101,11 +106,17 @@ def known_exits(floor):
 def moved(eyes, now):
     """Another floor: which stairs took you here, and which ones lead back?"""
     before, trail = state.scene, list(state.trail)
-    state.scene, state.came_at = eyes.scene, eyes.arrived_at
+    blink = now - state.since < BLINK and state.link is not None
+    state.scene, state.came_at, state.since = eyes.scene, eyes.arrived_at, now
     state.trail.clear()
     jump = eyes.arrived_at if state.jumped is None else state.jumped
     state.fresh, state.checked, state.jumped, state.men = {}, None, None, False
     state.back = eyes.scene in state.done
+    if blink:
+        # (the one before was only a wrong name for this one: how we came here stays)
+        if not state.back:
+            state.entry[eyes.scene] = None
+        return
     came = eyes.starts[-1] if eyes.starts else eyes.you
     # (up to the jump: after it you stood on the new floor with the last one's name)
     left = [xy for when, xy in trail if when < jump] or [xy for _, xy in trail]
@@ -242,6 +253,33 @@ def all_done():
     )
 
 
+def first_way(here, usable):
+    """...we don't know which one that was: the stairs to the floor the level began with, by the fewest floors."""
+
+    def far(xy):
+        """{floor: how many floors on} by these stairs."""
+        first = leads(here, xy)
+        found, line = {}, deque([] if first is None else [(first, 1)])
+        while line:
+            at, steps = line.popleft()
+            if at in found or at == here:
+                continue
+            found[at] = steps
+            line.extend((to, steps + 1) for to in game.stairs_to.get(at, {}).values())
+        return found
+
+    reach = {xy: far(xy) for xy in usable}
+    floors = [f for f in state.done if any(f in found for found in reach.values())]
+    if (
+        not floors
+        or here in state.done
+        and state.done.index(here) < state.done.index(floors[0])
+    ):
+        return []  # (this is the one it began with)
+    least = min(found.get(floors[0], FAR) for found in reach.values())
+    return [xy for xy in usable if reach[xy].get(floors[0]) == least]
+
+
 def pick(eyes, lit, now):
     """The stairs to go to now (x, y) of the lit ones - or of all of them, back on a floor done before - or None."""
     here = eyes.scene
@@ -284,7 +322,7 @@ def pick(eyes, lit, now):
             home += [
                 xy for xy in usable if leads(here, xy) == leads(here, by) is not None
             ]
-        best = home or lit
+        best = home or first_way(here, usable) or lit
     else:
         best = [xy for xy in usable if far[xy] == least]
     if not best:

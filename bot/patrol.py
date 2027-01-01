@@ -3,6 +3,7 @@
 # it others turned before (turns.json: they turn at things our map doesn't have; the bot writes down each one it sees)
 #   goes_on(eyes, man, ticks)   [((x, y), where he looks)] of his next ticks
 #   bounces(eyes, man, ticks)   the same for one of level 7's waiters
+#   by_hand(rows, ...)          the police: one hand on the wall, round its corners and in through the doors
 #   learn(eyes, man)            every tick: did he turn just now, or go straight on where they turned before?
 #   keep()                      turns.json again, when something's new
 import math
@@ -42,6 +43,11 @@ def stops_of(eyes):
         state["key"] = key
         state["rows"] = np.array(rows, dtype=np.float32).reshape(-1, 4)
     return state["rows"]
+
+
+def walls_of(eyes):
+    """The same without the doors: the police walks in through them all."""
+    return np.array([tuple(box) for box in eyes.stops], dtype=np.float32).reshape(-1, 4)
 
 
 def room(rows, x, y, way):
@@ -128,6 +134,43 @@ def goes_on(eyes, man, ticks):
         x, y, left = x + WAYS[way][0] * go, y + WAYS[way][1] * go, left - go
         out.append(((x, y), FACES[way]))
     return out
+
+
+def by_hand(rows, x, y, way, hand, many):
+    """[(x, y)] of a policeman's next `many` steps: one hand (LEFT or RIGHT) on the wall all the way, round its end and in
+    through every doorway (the logs of Dec 29 and 31, level 10: 4 of 4 on their rounds of 13 s, each to the same side).
+    """
+    out, small = [], STEP / 3
+    on_it = room(rows, x, y, (way + hand) % 4) < BY_WALL - 2
+    for i in range(many * 3):
+        free = room(rows, x, y, (way + hand) % 4) >= BY_WALL - 2
+        if on_it and free:
+            way, on_it = (way + hand) % 4, False
+        elif room(rows, x, y, way) < small:
+            way, on_it = (way - hand) % 4, True
+            if room(rows, x, y, way) < small:
+                way = (way - hand) % 4
+        else:
+            on_it = on_it or not free
+        x, y = x + WAYS[way][0] * small, y + WAYS[way][1] * small
+        if i % 3 == 2:
+            out.append((x, y))
+    return out
+
+
+def hand_of(rows, spots):
+    """Which hand of his is on the wall on this way: LEFT, RIGHT, None: can't tell."""
+    by = {LEFT: 0, RIGHT: 0}
+    for (ax, ay), (x, y) in zip(spots, spots[3:]):
+        way = way_of(ax, ay, x, y, STEP)
+        if way is None:
+            continue
+        for hand in by:
+            by[hand] += room(rows, x, y, (way + hand) % 4) < BY_WALL
+    left, right = by[LEFT], by[RIGHT]
+    if max(left, right) < 10 or abs(left - right) < 0.3 * (left + right):
+        return None
+    return LEFT if left > right else RIGHT
 
 
 def turns_off(eyes, spots):

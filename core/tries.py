@@ -306,6 +306,14 @@ class Tries:
         self.run = Run(now, True, (0, 0))
         self.sat = self.menu = False
 
+    def wait(self, now):
+        """A frame that doesn't count (the game doesn't hear us): the clocks stand."""
+        if self.now is not None:
+            took = min(max(0.0, now - self.seen_at), 1.0)
+            self.now.start += took
+            self.now.idle_at += took
+        self.seen_at = now
+
     def idle(self, now):
         """How long nothing has happened (see STUCK_FOR)."""
         return 0.0 if self.now is None else now - self.now.idle_at

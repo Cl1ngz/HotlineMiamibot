@@ -16,7 +16,7 @@ from core.memory import X_OFF, Y_OFF, read_double, read_kind, read_u32
 from core.shelf import Shelf
 from core.walls import real_walls
 
-from . import game
+from . import focus, game
 from .config import AUTO_RESTART
 
 AFTER = 0.5
@@ -29,6 +29,7 @@ HOLD = 0.1  # s: R down
 AGAIN = (
     1.0  # s: ...and again, till the floor is back (0.33 s after the press, 390 of 391)
 )
+DEAF_AFTER = 8  # presses in a row for nothing (the log of Dec 31: R for 20 minutes, another window in front)
 ME, DEAD_SIGN = 0x2C, 0xB4  # your card's layer; 1 there: a body
 BODY_NEAR = 100  # px: a shotgun throws it
 EXIT_NEAR = 60  # px: so close to lit stairs or the car you left, you didn't die
@@ -47,6 +48,7 @@ class State:
     walls: set = field(default_factory=set)  # the floor's
     pressed_at: float = -math.inf
     up_at: float | None = None
+    presses: int = 0
 
 
 state = State()
@@ -62,6 +64,7 @@ def remember(eyes, hands):
     state.boss = eyes.boss_floor == eyes.scene
     state.walls = set(eyes.wall_boxes)
     state.sat_till = hands.mounted_until
+    state.presses = 0
 
 
 def body(shelf):
@@ -127,4 +130,8 @@ def tap(eyes, hands, now):
         key_down(game.mem, game.mem_rw, KEY_R)
         state.pressed_at, state.up_at = now, now + HOLD
         print(f"\nDEAD: R, {now - state.seen_at:.1f} s after")
+        state.presses += 1
+        if state.presses == DEAF_AFTER:
+            front = focus.in_front()
+            print(focus.TEXT + (f": {front} is in front" if front else ""))
     return True

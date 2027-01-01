@@ -41,11 +41,12 @@ from core.ahead import (
     THROW,
     WAITER,
 )
+from core.danger import sees
 from core.path import CELL, cell_of
-from core.walls import pane_lines
+from core.walls import pane_lines, point_to_line
 from core.weapons import gun_frame, held_rank, pictures
 
-from . import arsenal, duds, game, loadout, minds, peek, posts
+from . import arsenal, duds, game, heads, loadout, minds, peek, posts
 from .act import AUTO_GAP, READY, READY_UNKNOWN, gun_gap
 from .config import EMPTY_HANDS, LOOK_AHEAD
 
@@ -66,6 +67,10 @@ SECOND = 0.006
 # too now, it sees more danger and sat 40-60 s by the last door). Bolder itself rather than the old rules' turn after
 # 10 s (bot/idle.py LOOKS - the logs: every 4th of those ended dead)
 HURRY, HASTE, SICK = 4.0, 3.0, 1.2
+# each of level 7's waiters who draws his gun: worth that many deaths less, no loaded gun in hand: that many (the log of
+# Dec 31: the two starts of ten that went for the guard at the hall's door first, in their sight, had the whole hall
+# awake and nothing in hand - dead after 50 and 62 s. The other eight got a gun at the one asleep before)
+ALARM, ALARM_BARE = 0.005, 0.1
 # nothing in hand (or an empty gun) and nothing lying about to go for: waiting brings nothing, so many times more. With
 # something: a weapon's worth that much more the longer we wait, up to WANTS_MOST times (the log of Dec 25: 27 s and 34 s
 # by a door with an empty shotgun, "stuck", then a throw at the first one by the door and four dead in 5 s)
@@ -109,9 +114,12 @@ SWUNG_FROM = 44  # px: ...swings at him from here (its SWING, he moves)
 BY_IT = 28  # px: by him, by the weapon - core/ahead.c takes it, sits on him from there
 # the fat man (addresses.json "fat") falls 2.2 s after a round in him at the latest: older ones missed. As many of the
 # rounds that would kill another get him (core/ahead.c FAT_HURT)
-BLED_MOST, FAT_HURT = 2.4, 0.5
+BLED_MOST, FAT_HURT = 2.4, 0.9
+BY_LEAF = 6  # px: an open door's leaf so close to you is no cover
+GETS_FROM = 130  # px: one with nothing in his hands goes for a weapon in his line this close to him
+BLOOD = 120.0  # ...his own number for it (bot/heads.py)
 # he has a free line to you and looks: he minds you, so likely (bot/minds.py) - by who he is in addresses.json "notices"
-NOTICES = {"gun": 0.9, "blade": 0.95, "dog": 0.55, "sit": 1.0, "idle": 0.0}
+NOTICES = {"gun": 0.9, "blade": 0.95, "dog": 0.55, "sit": 0.88, "idle": 0.0}
 NOBODYS = minds.Mind()
 KINDS = {
     "gun": GUN,
@@ -177,8 +185,12 @@ def floor_tables(eyes):
     blocked = eyes.blocked | eyes.learned
     # (a shut door gives way, to you and to them: not a wall - the logs of Dec 25: at a door, he comes to the other side
     # of it, "risk 0.00", the door swings open)
+    # (an open door's leaf hides you too - not one you touch: it gives way, which side of it you are is half a pixel -
+    # the simulator, half a second in a waiter's line, "risk 0.00")
     lines = eyes.sight_lines + [
-        tuple(leaf) for box, leaf in eyes.leaves.items() if box not in eyes.closed
+        tuple(leaf)
+        for box, leaf in eyes.leaves.items()
+        if box not in eyes.closed and point_to_line(eyes.you, *leaf) > BY_LEAF
     ]
     shut = [tuple(box) for box in [*(eyes.shut or []), *eyes.closed]]
     shut.sort(key=lambda box: math.dist(box[:2], eyes.you))
@@ -342,15 +354,30 @@ def men_of(eyes, state, foresee, you, now, ticks):
             one.state, one.roams = CHARGES if after else CALM, 2
         if man.kind == "sit" and after:
             one.state = RISES  # (0.1 s and he's up and at you - not one asleep)
-        one.look = man.look if man.look is not None else 0.0
+        if man.head is not None and man.kind != "sit":
+            one.state = (
+                CALM
+                if not after
+                else HUNTS if man.head.state == heads.HUNTS else CHARGES
+            )
+        # (not known where he looks: your way, nothing to turn round for)
+        to_you = math.atan2(you[1] - man.xy[1], you[0] - man.xy[0])
+        one.look = man.look if man.look is not None else to_you
         one.cone = math.pi  # (they see all round: bot/minds.py)
         one.reach = 600 if man.waits else ROOTED if man.rooted else man.sees
         one.seen = man.seen
         minds_you = eyes.notices.get(card, NOTICES[man.kind])
-        if man.post:
-            to_you = math.atan2(you[1] - man.xy[1], you[0] - man.xy[0])
+        if man.head is not None:
+            minds_you = by_head(one, man, state.scene, you, now)
+            if eyes.pictures.get(card) in heads.state.unarmed:
+                minds_you = 0.0
+                one.bare = gets_armed(eyes, one, man.xy)
+                if one.bare:
+                    minds_you = one.finds
+        elif man.post:
             minds_you = posts.minds(state.scene, man.xy, to_you, minds_you)
-        soon = game.timers.next_look(card) if game.timers and not after else None
+        timers = game.timers if man.head is None and not after else None
+        soon = timers.next_look(card) if timers else None
         mind = man.mind or NOBODYS
         odds, one.lit, one.notices = minds.tells(mind, minds_you, soon)
         one.looked[:] = odds
@@ -361,7 +388,10 @@ def men_of(eyes, state, foresee, you, now, ticks):
             one.to_x, one.to_y = man.heard_at
         one.about = 0.0 if there else man.about
         one.speed = man.speed if after else 0.0
-        one.gap, one.spread, one.bullet, one.pellets = his_gun(eyes.pictures.get(card))
+        if not one.bare:
+            one.gap, one.spread, one.bullet, one.pellets = his_gun(
+                eyes.pictures.get(card)
+            )
         one.deaf = card in eyes.deaf or man.waits
         one.heard = -1.0 if man.heard is None else now - man.heard
         one.comes = man.comes
@@ -413,12 +443,51 @@ def men_of(eyes, state, foresee, you, now, ticks):
         one.kind, one.state = NOBODY, DOWN
         one.lies = max(0.0, now - eyes.down_since[card])
         one.bullet, one.cone, one.heard = 960, math.pi, -1.0
+        if card not in eyes.only_shot and gets_armed(eyes, one, (one.x, one.y)):
+            one.reach, one.finds, one.notices = 600, heads.PRIOR, heads.PRIOR
+            one.by_blade = one.by_fist = 1
     for one, card in zip(men[many - len(hosts) : many], hosts):
         # (level 7: you this close to the man at the table - he gets up, and all the waiters draw)
         one.x, one.y = eyes.harmless[card]
         one.kind, one.state, one.host = NOBODY, CALM, eyes.hosts[card]
         one.bullet, one.cone, one.heard = 960, math.pi, -1.0
     return men, cards + lying + hosts, keep
+
+
+def by_head(one, man, floor, you, now):
+    """The game's own numbers in his head (bot/heads.py) into the C struct -> how likely a look of his finds you."""
+    head, passed = man.head, (now - man.head.at) * 60
+    alerted = head.alert >= 0 and head.state == heads.CALM
+    one.known, one.looks_in = 1, max(0.0, head.look - passed)
+    one.waits = max(0.5, head.alert - passed) if alerted else -1.0
+    one.reload = max(0.0, 13.0 if head.reload is None else head.reload)
+    one.blood, one.holes = head.blood or BLOOD, head.holes or 0.0
+    one.stands = float(head.kind in heads.state.stands)
+    one.forgets = heads.forgets(head)
+    one.finds = heads.finds(head)
+    one.cycle = heads.state.sits.get(head.kind, (30,))[0] + 1
+    return heads.minds(floor, man.xy, you, one.finds)
+
+
+def gets_armed(eyes, one, xy):
+    """Nothing in his hands at xy, or there when he gets up: the weapon he'll get himself into the C struct -> any?"""
+    best, least = None, GETS_FROM
+    for x, y, frame, *_ in eyes.floor_weapons + eyes.left_guns:
+        far = math.dist(xy, (x, y))
+        if far < least and his_pictures(frame) and sees(xy, (x, y), eyes.line_rows):
+            best, least = (x, y, frame), far
+    if best is None:
+        return False
+    x, y, frame = best
+    one.arms = 2 if game.names[frame].get("kind") == "gun" else 1
+    one.arms_x, one.arms_y = x, y
+    one.gap, one.spread, one.bullet, one.pellets = his_gun(his_pictures(frame)[0])
+    return True
+
+
+def his_pictures(frame):
+    """What one of them looks like with this weapon, []: none of them carries it."""
+    return list(pictures(game.names.get(frame, {}), "enemy"))
 
 
 def rests_at(eyes, card, now):
@@ -551,6 +620,9 @@ def ask(eyes, hands, you, now, state, foresee, toward, calls=False):
             eager *= BARE_HANDED
     bullets, flying = in_the_air(now)
     x0, y0, _, _ = eyes.area
+    lying = [one[:2] for one in eyes.floor_weapons + eyes.left_guns]
+    lying = np.array([xy for xy in lying if math.dist(xy, you) < FAR] or [(1e6, 1e6)])
+    lying = np.ascontiguousarray(lying, dtype=np.float32)
     seconds = np.ascontiguousarray(toward, dtype=np.float32) * np.float32(CELL / 180)
     world = ahead.World(
         x0=x0,
@@ -583,6 +655,7 @@ def ask(eyes, hands, you, now, state, foresee, toward, calls=False):
         toward=ahead.floats(seconds),
         horizon=HORIZON,
         kill_worth=KILL * eager,
+        alarm_worth=ALARM if hand == LOADED else ALARM_BARE,
         weapon_worth=weapon,
         second_worth=SECOND * eager,
         round_worth=rounds_short(eyes, state, hand, shots, sure) * KILL * eager,
@@ -590,6 +663,8 @@ def ask(eyes, hands, you, now, state, foresee, toward, calls=False):
         seed=int(now / DICE_FOR) * 7919 % 2**31,
         key=kept.number,
         floor=kept.floor,
+        lying=ahead.floats(lying),
+        nlying=len(lying),
         threads=THREADS,
     )
     plans = []  # (what, who, x, y, mode, bonus, (weapon) or None)
@@ -629,7 +704,7 @@ def ask(eyes, hands, you, now, state, foresee, toward, calls=False):
         if kept.last is not None and same(kept.last, what, who, cards, x, y, mode):
             row.bonus += KEEP + min(KEEPS, KEEP_RISK * kept.told.get("risk", 0.0))
     # (all C reads must stay alive till it's done)
-    alive = (tables, men, keep, bullets, seconds)
+    alive = (tables, men, keep, bullets, seconds, lying)
     future = worker.submit(work, world, table, alive)
     if WAITS:
         future.result()

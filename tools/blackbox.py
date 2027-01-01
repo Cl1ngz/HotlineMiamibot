@@ -44,6 +44,7 @@ from collections import deque
 from datetime import datetime
 
 import core.hands as hands
+from bot import heads
 from bot.share import MAP_FILE, NOW_FILE, REC_FILE
 from core.arrow import ArrowWatch
 from core.enemies import (
@@ -564,7 +565,8 @@ def raider(card, you):
     who, turn = "LASER " if kind in lasers else "POLICE", read_angle(mem, card)
     turned = "" if turn is None else f"  turn {turn:.0f}"
     where = f"({xy[0]:6.1f},{xy[1]:6.1f}) far {math.dist(xy, you):3.0f}"
-    return f"{who} {card:#x} {where}  +0x10 {kind:#x}  +0xA0 {pic:#x}{turned}"
+    told = heads.told(mem, card)
+    return f"{who} {card:#x} {where}  +0x10 {kind:#x}  +0xA0 {pic:#x}{turned}{told}"
 
 
 def bot_guns(bot):
@@ -615,7 +617,7 @@ def describe(card, you, look, lines, table):
         turned += f"  dir {way[0]:.0f}" + (f"  speed {way[1]:.2f}" if way[1] else "")
     return (
         f"{who} {card:#x} {spot(xy)} far {far:3.0f}  rule {rule}  layer {layer:#x}  +0x10 {state:#x}  +0xA0 {pic:#x}"
-        f"  +0xB4 {done}  {'table' if card in table else 'SHELF'}  see={see}{turned}{aimed}"
+        f"  +0xB4 {done}  {'table' if card in table else 'SHELF'}  see={see}{turned}{heads.told(mem, card)}{aimed}"
     )
 
 

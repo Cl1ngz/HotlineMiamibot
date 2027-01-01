@@ -31,6 +31,8 @@ RUN = 180  # px/s you run
 # (what it takes, from how far: bot/arsenal.py TAKE_REACH)
 PRESS_BARE = 28  # press from here, bare hands: nothing to lose
 PRESS_ARMED = 20
+# ...stuck on the way, a loaded gun in hand: from here at most (the log of Dec 31: from 28 and 30 px both flew away)
+PRESS_LOADED = 27
 # up from an execution, bare hands: it takes nothing for so long (1 of 79 presses in the first 0.3 s, 221 of 226 from 0.36 s on - and the
 # next press came EMPTY_REGRAB after the one for nothing)
 UP_LOCK = 0.35
@@ -418,13 +420,13 @@ def about_to_hit(eyes, you):
 
 
 # ---------------------------------------------------------------- out of the hand
-def may_throw(eyes, hands, who, now=0.0):
-    """(yes or no, why): what you hold at this one (his card). A loaded gun never (rule 1)."""
+def may_throw(eyes, hands, who, now=0.0, even_loaded=False):
+    """(yes or no, why): what you hold at this one (his card). A loaded gun never (rule 1), but for even_loaded."""
     what, frame, shots = held(eyes)
     xy = eyes.spots.get(who, eyes.hidden.get(who))
     if what == "bare":
         return False, "nothing in hand"
-    if what == "gun":
+    if what == "gun" and not even_loaded:
         return False, f"loaded ({'?' if shots is None else shots}): shoot"
     if xy is None:
         return False, "he's gone"
@@ -438,6 +440,8 @@ def may_throw(eyes, hands, who, now=0.0):
     under = arsenal.takes(eyes, eyes.you)
     if under is not None:
         return False, f"the {under.name} by you: the button would take it"
+    if what == "gun":
+        return True, "too close for a shot"
     if what == "empty":
         if far > THROW_SURE and not on_to_you(eyes, who):
             return False, f"{far:.0f} away: closer first"
@@ -523,7 +527,7 @@ def press(grab, eyes, hands, now, stuck=False):
     if eyes.gun and now < hands.ready_at:
         return False, "the shot still plays"
     reach = PRESS_BARE if what == "bare" else PRESS_ARMED
-    if far > (GRAB_STUCK if stuck else reach):
+    if far > (reach if not stuck else PRESS_LOADED if what == "gun" else GRAB_STUCK):
         return False, f"{far:.0f} away: closer"
     # (it may lie up to GRAB_SAME further than grab says - the log of Dec 25: nobody in reach then, the bot crashed)
     first = arsenal.takes(eyes, you, max(TAKE_REACH, far + GRAB_SAME))

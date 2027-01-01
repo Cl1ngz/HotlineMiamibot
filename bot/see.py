@@ -4,6 +4,7 @@ import math
 import time
 from collections import Counter
 
+from bot import heads
 from core import lockon
 from core.danger import SEES, cut_view, cuts, line_rows, seen_cells, sees
 from core.enemies import (
@@ -123,6 +124,8 @@ THROUGH_STEP = 48  # a step longer than this isn't a walk through a door
 # the blackbox, bot/share.py)
 LEAF_HALF = 2
 LEAF_OPEN = 15
+# px: a step, no jump; this close to a cell's middle you stand in it
+STRIDE, STOOD_IN = 12, 5
 STEP = 0.5  # you moved more than this since the last frame (an enemy: since the last look, every 0.1 s)
 # a spread gun's shot at someone by a door hits the door (the logs: 8 shotgun shells into doors, the plan
 # "THROUGH THE DOOR" a moment before or after): its box this much bigger (just past its end the shot hits the
@@ -134,6 +137,9 @@ STEP = 0.5  # you moved more than this since the last frame (an enemy: since the
 # One who sees you: only the plank itself, not grown - his shot comes the same way past it (the logs, level 5: a
 # Double Barrel and an M16 guy coming through a door 57 -> 32 away, the shotgun held all along - shot)
 DOOR_EDGE = 6
+AT_YOU = 80  # px/s
+# one who has you by his own numbers (bot/heads.py) runs at you this fast, in this many frames at the latest
+HE_RUNS, SOON = 170, 5
 DOOR_HOLD = 0.3
 DOOR_LEAF = 32
 DOOR_LEAF_FROM = 45
@@ -282,12 +288,21 @@ def gun_empty(eyes):
     return arsenal.shots_left(eyes) == 0
 
 
+def door_between(eyes, box):
+    """This door between you and the target? (one whose plank is read: the plank itself)"""
+    xy = eyes.spots[eyes.target]
+    if box in eyes.leaves:
+        return leaf_near(eyes.you, xy, eyes.leaves[box], LEAF_HALF)
+    return crosses_box(eyes.you, xy, box)
+
+
 def door_shot(eyes, now):
     """Would a shot at the target hit a door? (see DOOR_EDGE)"""
     xy = eyes.spots[eyes.target]
     gunman = eyes.target in eyes.shooters
     spread = gun_range(eyes.hand, game.names, math.inf) < math.inf
-    sees_you = eyes.target in eyes.gunmen
+    # (one who runs at you too: the shell goes past the plank's edge or he's here - the simulator, 0.35 s dead)
+    sees_you = eyes.target in eyes.gunmen or eyes.closing > AT_YOU
     fake = game.fake_doors.get(eyes.scene, [])
     # the doors whose plank is read: does the shot pass by it (a spread gun's shell by DOOR_EDGE too - not from
     # right by it: every line from you would)
@@ -330,7 +345,10 @@ def door_shot(eyes, now):
             return True
     if gunman or not spread:
         return False
-    if eyes.behind_door_of == eyes.target and now - eyes.behind_door_at < DOOR_HOLD:
+    # (not one whose plank is read: where it is now we know - the log of Dec 31: one with a pipe out of a door, 46 to
+    # 31 px, the Double Barrel on him and silent for 0.3 s)
+    behind = eyes.behind_door_of == eyes.target and eyes.behind_door_box
+    if behind in doors and now - eyes.behind_door_at < DOOR_HOLD:
         return True
     return math.dist(xy, eyes.you) >= DOOR_LEAF_FROM and any(
         box_far(xy, box) < DOOR_LEAF and box_far(eyes.you, box) > DOOR_LEAF
@@ -501,6 +519,17 @@ def keeps_away(eyes, card):
     if card in eyes.harmless:
         return True
     return card not in eyes.spots and (card in eyes.sitters or stays(eyes, card))
+
+
+def runs_soon(eyes):
+    """(is the target, no gun in his hand, at you by his own numbers, maybe not a step yet, will he be in a moment)?"""
+    head = heads.of(eyes.target)
+    if head is None or eyes.target in eyes.shooters or eyes.target in eyes.sitters:
+        return False, False
+    return (
+        head.state == heads.CHARGES,
+        head.state == heads.CALM and 0 <= head.alert <= SOON,
+    )
 
 
 def rush_to(eyes, shelf, now):
@@ -936,7 +965,14 @@ def see(eyes, now):
             eyes.furniture_blocked = blocked_cells(furniture)
             eyes.body_boxes = boxes + list(furniture)
             eyes.box_blocked = blocked_cells(boxes) | eyes.furniture_blocked
-            blocked = eyes.box_blocked | solid
+            # (where you've stood is no wall: between a house and a car in front of it, 17 px wide, shut by our map -
+            # the log of Dec 31, level 10: through there, and then "no way back". A wall or a thing of our map only, and
+            # for this try: a bomb door is back on the next one - the log of Jan 1, level 5: once through the hole the
+            # bomb left, and then 16 tries in a row into the bomb)
+            hard = blocked_cells(boxes[len(walls) :])
+            eyes.maybe_wrong = (eyes.box_blocked | solid) - hard
+            trodden = eyes.trodden.get(scene, set()) & eyes.maybe_wrong
+            blocked = (eyes.box_blocked | solid) - trodden
             # only the wall pieces and the fake doors: walk() tries it when there's no other way. The furniture
             # (boxes not set at their own spot) and the "glass" (a thin plank) can be things you walk through:
             # on the street by the metro the white lines on the road were "glass", cutting the street in two -
@@ -1078,6 +1114,7 @@ def see(eyes, now):
         eyes.last_you, eyes.last_hidden, eyes.last_spots = you, {}, {}
         eyes.out_of_reach = []
         eyes.opened = {}
+        eyes.trodden = {}
         eyes.crossed = set()
         eyes.pushed = {}
         eyes.broken = set()
@@ -1099,6 +1136,13 @@ def see(eyes, now):
         others = [xy for xy in eyes.starts if math.dist(xy, you) >= START_NEAR]
         eyes.starts = others[-STARTS_KEPT + 1 :] + [you]
     eyes.you_moved = math.dist(you, eyes.you) > STEP
+    if math.dist(you, eyes.you) < STRIDE:
+        # (on foot: a jump or an execution says nothing)
+        cell = cell_of(you)
+        x, y = middle(cell)
+        off = max(abs(you[0] - x), abs(you[1] - y))
+        if off <= STOOD_IN and cell in eyes.maybe_wrong:
+            eyes.trodden.setdefault(eyes.scene, set()).add(cell)
     eyes.you = you
     eyes.you_seen_at = now
     old_gun, old_hand = gun_frame(eyes.hand, game.names), eyes.hand
@@ -1464,21 +1508,27 @@ def see(eyes, now):
     eyes.exec_ok = eyes.lying and exec_ok(eyes, shelf)
     # a real door between you and the target (the fake ones are walls already)
     # (a door whose plank is read: the plank itself between you)
-    eyes.behind_door = eyes.target is not None and any(
-        (
-            leaf_near(eyes.you, eyes.spots[eyes.target], eyes.leaves[box], LEAF_HALF)
-            if box in eyes.leaves
-            else crosses_box(eyes.you, eyes.spots[eyes.target], box)
+    between = None
+    if eyes.target is not None:
+        fake = game.fake_doors.get(eyes.scene, [])
+        between = next(
+            (
+                box
+                for box in eyes.doors
+                if list(box) not in fake and door_between(eyes, box)
+            ),
+            None,
         )
-        for box in eyes.doors
-        if list(box) not in game.fake_doors.get(eyes.scene, [])
-    )
+    eyes.behind_door = between is not None
     if eyes.behind_door:
         eyes.behind_door_at, eyes.behind_door_of = now, eyes.target
+        eyes.behind_door_box = between
     eyes.door_shot = eyes.target is not None and door_shot(eyes, now)
-    if eyes.target in eyes.gunmen:
+    head = heads.of(eyes.target)
+    if eyes.target in eyes.gunmen or head is not None and head.state == heads.CHARGES:
         # he sees you past the door's edge, his shot comes that way: yours goes the same (it was held for the plank
-        # LEAF_HALF from the line - the bot stood 63 from a shotgun guy in an open door "WAITING", shot)
+        # LEAF_HALF from the line - the bot stood 63 from a shotgun guy in an open door "WAITING", shot). And whoever
+        # runs at you by his own numbers has you in his line: no plank there
         eyes.behind_door = eyes.door_shot = False
     eyes.dud = (
         eyes.target is not None
@@ -1516,9 +1566,15 @@ def see(eyes, now):
                 )
                 # your step back from him eats his run (the logs: backing off with a knife, he followed
                 # 39 away - 5 swings at the air, each "ready later", backing on). A step at him doesn't count:
-                # walking up to one who stands, the swing came too early
+                # walking up to one who stands, the swing came too early. At one who runs at you it does
+                # (the logs: 11 who ran into the bot's swing and killed it, each pressed from 22-32 px, 320 px/s between)
                 toward = (math.dist(eyes.last_you, (x1, y1)) - far) / took_for
-                eyes.nearing = eyes.closing + min(0.0, toward)
+                runs, soon = runs_soon(eyes)
+                if runs:
+                    eyes.closing = max(eyes.closing, HE_RUNS)
+                elif not soon and eyes.closing <= AT_YOU:
+                    toward = min(0.0, toward)
+                eyes.nearing = eyes.closing + toward
         # how fast each one comes at you, behind a wall too (px/s, >0 = closer) - decide() waits round the
         # corner for a gunman on his way to you
         eyes.coming = {

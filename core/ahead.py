@@ -71,6 +71,20 @@ class Man(Structure):
         ("host", c_float),
         ("duds", POINTER(c_float)),
         ("nduds", c_int32),
+        ("known", c_int32),
+        ("looks_in", c_float),
+        ("waits", c_float),
+        ("reload", c_float),
+        ("blood", c_float),
+        ("holes", c_float),
+        ("stands", c_float),
+        ("forgets", c_float),
+        ("finds", c_float),
+        ("cycle", c_float),
+        ("arms", c_int32),
+        ("bare", c_int32),
+        ("arms_x", c_float),
+        ("arms_y", c_float),
     ]
 
 
@@ -122,9 +136,12 @@ class World(Structure):
         ("weapon_worth", c_float),
         ("second_worth", c_float),
         ("round_worth", c_float),
+        ("alarm_worth", c_float),
         ("seed", c_uint32),
         ("key", c_uint32),
         ("floor", c_uint32),
+        ("lying", POINTER(c_float)),
+        ("nlying", c_int32),
         ("threads", c_int32),
     ]
 
@@ -148,13 +165,13 @@ class Plan(Structure):
     ]
 
 
-SPOT, SPOTS, RULES = 1 / 15, 21, 90  # (as in core/ahead.c)
+SPOT, SPOTS, RULES = 1 / 15, 21, 105  # (as in core/ahead.c)
 
 
-def build():
-    """The built file's path - None: no compiler, or it failed."""
-    source = os.path.join(HERE, "ahead.c")
-    made = os.path.join(HERE, "ahead.built")
+def build(name="ahead"):
+    """The built file's path - None: no compiler, or it failed. (core/raid.c too)"""
+    source = os.path.join(HERE, name + ".c")
+    made = os.path.join(HERE, "ahead.built" + (f".{name}" if name != "ahead" else ""))
     mark = made + ".of"
     # (built for this machine's processor: another one builds its own)
     want = hashlib.md5(open(source, "rb").read()).hexdigest() + os.uname().nodename
@@ -163,7 +180,7 @@ def build():
     compiler = shutil.which("gcc") or shutil.which("clang") or shutil.which("cc")
     if compiler is None:
         return None
-    print("building core/ahead.c, once...")
+    print(f"building core/{name}.c, once...")
     try:
         subprocess.run(
             [compiler, *FLAGS.split(), "-o", made + ".new", source, "-lm"],

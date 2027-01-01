@@ -64,6 +64,14 @@ typedef struct {
     const float *duds;       /* where he stands: shots of yours from there didn't get to him, or did - (radians round him,
                               * how sure: the odds' logarithm, minus: it got him), nduds of them (bot/duds.py) */
     int32_t nduds;
+    int32_t known;           /* the game's own numbers in his head (bot/heads.py), in frames: */
+    float looks_in, waits;   /* ...till his next look; till he's at you, a look having found you (-1: none did) */
+    float reload;            /* ...till his gun can go off, running only while he's at you */
+    float blood, holes;      /* ...the fat one's: what's left of it, the rounds in him */
+    float stands, forgets;   /* one who stands (`reach` is how far he sees); you're gone when the wait ends: calm again so likely */
+    float finds, cycle;      /* a look of his in a new free line finds you so likely; frames from look to look */
+    int32_t arms, bare;      /* down or up with nothing in his hands (bare), he gets himself this, lying near him: 1 a blade, 2 a gun */
+    float arms_x, arms_y;    /* ...there */
 } Man;
 
 typedef struct { /* a bullet on its way: from him to where you were when he fired, there in `lands` s - if he fired */
@@ -94,9 +102,12 @@ typedef struct {
     float horizon;
     float kill_worth, weapon_worth, second_worth;
     float round_worth; /* a round at one who isn't at you costs that (0: rounds enough) */
+    float alarm_worth; /* ...and each waiter who draws */
     uint32_t seed;
     uint32_t key;     /* the walls' lines' number: another one - forget the looks */
     uint32_t floor;   /* the blocked cells': forget the fields */
+    const float *lying; /* x y of each weapon on the floor: by one of them the right button takes it, it throws nothing */
+    int32_t nlying;
     int32_t threads;
 } World;
 
@@ -355,10 +366,15 @@ static inline float turned(float a, float b) { /* how far a is from b, -pi to pi
 #define BY_YOU 28.0f
 #define HITS_BY_YOU 2.4f
 #define HUNT_SEES 280.0f
+#define GETS_UP 0.1f /* s: one who sits, his counter read: from the look that found you till he stands there, and the */
+#define FIRST_SHOT 5.0f /* ...frames from then to his first shot (the log of Dec 31: 11 in all) */
 #define HIS_REACH 22.0f
 #define PRESSED 0.035f /* s: the weapon's ready, the press gets there 2 frames later */
 #define SWING 36.0f
 #define THROWS 95.0f
+#define THROWN_NEAR 0.9f /* ...from closer than 30 px, a fist after it: 12 of 12 down in the logs */
+#define GUN_GONE 0.02f /* a loaded gun thrown: it lies over there now */
+#define TAKES_FROM 31.0f
 #define SLIDES 46.0f
 #define ASTRAY 5.0f
 #define WALKS 60.0f /* px/s: on his round */
@@ -366,9 +382,12 @@ static inline float turned(float a, float b) { /* how far a is from b, -pi to pi
 #define SPEEDS_UP 1800.0f
 #define SLOWS_DOWN 3200.0f
 #define HEARS 300.0f
+#define COMES 0.18f
+#define SITS_AFAR 0.05f /* a sitter further off than he minds: up so often in a second of his line */
 #define WAKES 0.12f /* s: a sleeper from his first move till he's up and at you */
-#define LAG 0.04f /* from him in line to your shot: the aim, the press, 1-5 frames till it goes (the logs) */
-#define LAGS 0.08f
+#define LAG 0.05f /* from him in line to your shot: the aim, the press, 1-5 frames till it goes (the logs: 0.17 s in the middle
+                   * of 300, doors and all) */
+#define LAGS 0.11f
 #define SNAPS 80.0f
 #define HALTS 0.6f /* a second */
 #define AIMS 0.15f /* s: a shot to call them, aimed and off */
@@ -376,13 +395,18 @@ static inline float turned(float a, float b) { /* how far a is from b, -pi to pi
 #define HOLDS 70.0f /* QUIET: a calm one this close is shot at all the same - closer than MUZZLE it's too late */
 #define KEEPS_OFF 48.0f
 #define MUZZLE 23.0f /* your bullets are born in front of you: one closer than this isn't hit (the logs: 2 of 94 rounds) */
-/* the fat man: each hit takes some of his blood at once, then he loses 1 a frame, 0.25 more for every bullet or pellet
- * in him (5 logs, 1154 moments with your rounds in him: 5-8 rounds and he falls right there, 1-2 and he comes on for
- * 2 s). FAT_HURT of the rounds that would kill another get him */
-#define BLOOD 100.0f
-#define TAKES_BLOOD 36.0f
-#define FAT_HURT 0.5f
+/* the fat man, his own numbers (the log of Dec 31, 30 of them): BLOOD, and the bullets and pellets in him. With 1 or 2 he
+ * loses 1 + a quarter of each every 3rd frame (4-5 s), with 3 every 2nd (2.3 s), from 4 on every frame (1 s and less),
+ * with FULL_OF he falls right there. FAT_HURT of the rounds that would kill another get him, more than one pellet of a
+ * shell */
+#define BLOOD 120.0f
+#define FULL_OF 8
+#define FAT_HURT 0.9f
 #define NEVER 1000.0f
+/* one who got up, nothing in his hands: a weapon this close to him, 75 of 88 had it within 0.7 s (the log of Dec 31), and
+ * were as good as new, calm. For the bot he was nobody for good: it stood there, "risk 0.00", a shotgun from 81 px */
+#define GETS_ARMED 0.85f
+#define RUNS_FOR_IT 120.0f /* px/s */
 #define ALARM 10000.0f /* the host's up already */
 #define DRAWS 0.36f /* s: then the waiters' guns are out (the logs, 19 of 21 times) */
 #define DUD_WIDE 0.0873f /* radians: what a shot along a line tells about the ones beside it (bot/duds.py WIDE) */
@@ -390,13 +414,16 @@ static inline float turned(float a, float b) { /* how far a is from b, -pi to pi
 
 typedef struct {
     float x, y, look, check, wait, shot_in, hears_in, speed, stand, up_at, lined, seen, dies_in, lag, roll_in, strolls, there;
-    float blood, bleeds;
+    float blood, holes;
     float far2, passed; /* how far from you (squared) at his last look, the time since his last step */
     int rests;
     int off_way, sent;
     int state, kind, near_line, sees; /* (nothing between you - and he sees you too) */
     int glass, blind, out; /* (glass between; he doesn't mind you, this time) */
+    int sharp; /* (a shot since his last look: one who stands sees 300 px at the next) */
     float to_x, to_y;
+    int arms, bare; /* (up, his hands empty: he's on his way to what lies there) */
+    float arms_x, arms_y;
 } Now; /* one of them in this try */
 
 typedef struct {
@@ -447,6 +474,16 @@ static inline float till_heard(float u) { return u < 0.75f ? 0.02f + 0.107f * u 
  * once) */
 static inline float sharp(int kind) { return kind == DOG ? 0 : 0.85f; }
 
+/* ...does a weapon lie where you stand? (the logs of Dec 31, level 8: "throw at him, risk 0.01" twice, a shotgun lay
+ * 20 px away - not a throw, dead) */
+static int by_weapon(const World *w, const You *you) {
+    for (int i = 0; i < w->nlying; i++) {
+        float dx = w->lying[2 * i] - you->x, dy = w->lying[2 * i + 1] - you->y;
+        if (dx * dx + dy * dy < TAKES_FROM * TAKES_FROM) return 1;
+    }
+    return 0;
+}
+
 /* how surely a shot of yours from so far kills him */
 static inline float kills_at(const float *sure, float far) {
     float p = sure[far < 45 ? 0 : far < 110 ? 1 : far < 180 ? 2 : 3];
@@ -466,12 +503,13 @@ static float gets_there(const Man *m, const Now *n, float x, float y) {
     return 1 / (1 + expf(odds));
 }
 
-/* a shot of yours: each of the calm ones may come and see, for himself (the logs of Dec 25, single shots: 3 of 26 closer
- * than 100 px, 7 of 39 to 150, 47 of 145 to 300, 0 of 83 further - not the closest ones first) */
+/* a shot of yours: each of the calm ones may come and see, for himself (4 logs, his own state read: 174 of 945, as likely
+ * from 50 px as from 290, 1 of 360 further - not the closest ones first) */
 static void noise(const World *w, const You *you, Now *now, Dice *d) {
     for (int i = 0; i < w->nmen; i++) { /* (who sleeps in your line may wake of it) */
         Now *n = now + i;
-        if (n->kind == SITTER && n->state == CALM && n->sees && roll(d) < 0.5f) n->state = RISES, n->up_at = WAKES + 0.05f * roll(d);
+        /* (his look counter read: 3 of 50 up at a shot he had you in line at, his look not due yet) */
+        if (n->kind == SITTER && n->state == CALM && n->sees && roll(d) < (w->men[i].known ? 0.06f : 0.5f)) n->state = RISES, n->up_at = WAKES + 0.05f * roll(d);
         /* (a waiter draws: the logs, 26 of 153 shots he saw, none of 55 he didn't) */
         if (n->kind == WAITER && n->state == CALM && w->men[i].roams == 2 && n->sees && roll(d) < 0.2f)
             n->state = CHARGES, n->shot_in = 22 + 26 * roll(d), n->strolls = 0;
@@ -480,10 +518,11 @@ static void noise(const World *w, const You *you, Now *now, Dice *d) {
     for (int i = 0; i < w->nmen; i++) {
         const Man *m = w->men + i;
         Now *n = now + i;
+        n->sharp = 1;
         if (n->state != CALM || m->deaf || n->kind > DOG || n->hears_in >= 0) continue;
         float dx = n->x - you->x, dy = n->y - you->y, far2 = dx * dx + dy * dy;
         if (far2 > HEARS * HEARS || f[cell_at(w, n->x, n->y)] == NOWAY) continue;
-        if (roll(d) > (far2 < 100 * 100 ? 0.13f : far2 < 150 * 150 ? 0.18f : 0.33f)) continue;
+        if (roll(d) > COMES) continue;
         n->hears_in = till_heard(roll(d));
         n->to_x = you->x + 128.0f * (roll(d) - 0.5f);
         n->to_y = you->y + 128.0f * (roll(d) - 0.5f);
@@ -532,6 +571,8 @@ static void aims_for(const World *w, const Man *m, Now *n, Dice *d) {
 
 /* he falls: slides away from you till there's a wall */
 static inline void falls(const World *w, const You *you, Now *n, Dice *d) {
+    /* (what he had lies where he stood) */
+    n->arms = roll(d) >= GETS_ARMED ? 0 : n->kind == GUN ? 2 : n->kind == BLADE ? 1 : 0, n->arms_x = n->x, n->arms_y = n->y;
     n->state = DOWN, n->up_at = 1.95f + 1.95f * roll(d), n->near_line = n->sees = 0;
     float dx = n->x - you->x, dy = n->y - you->y, far = sqrtf(dx * dx + dy * dy) + 0.1f;
     for (float go = 12; go < SLIDES; go += 12) {
@@ -541,21 +582,33 @@ static inline void falls(const World *w, const You *you, Now *n, Dice *d) {
     }
 }
 
-/* the blood a hit takes at once: a bullet, so many pellets */
-static inline float takes(float pellets) { return pellets > 1 ? 0.5f * TAKES_BLOOD * pellets : TAKES_BLOOD; }
+/* one falls in the sight of a waiter, his gun away: he draws (4 logs: 6 of 8; one who dies there, 4 of 61) -> how many do */
+static int startles(const World *w, Now *now, uint32_t open, const Now *him, Dice *d) {
+    int many = 0;
+    for (int i = 0; i < w->nmen; i++) {
+        Now *n = now + i;
+        if (n->kind != WAITER || n->state != CALM || w->men[i].roams != 2 || roll(d) >= 0.75f) continue;
+        if (!line(w, open, n->x, n->y, him->x, him->y)) continue;
+        n->state = CHARGES, n->shot_in = 22 + 26 * roll(d), n->strolls = 0, many++;
+    }
+    return many;
+}
+
+/* what he loses a frame with so many holes in him */
+static inline float bleeds(float holes) { return holes < 0.5f ? 0 : (1 + 0.25f * holes) / (holes < 2.5f ? 3 : holes < 3.5f ? 2 : 1); }
 
 /* which of your rounds are in him, what's left of his blood - of all the ways it may be one with him still up */
 static void bled(const Man *m, Now *n, Dice *d) {
     for (int k = 0; k < 8; k++) {
-        float left = BLOOD, fast = 0;
+        float left = BLOOD, holes = 0, before = m->first;
         for (int i = 0; i < m->rounds; i++) {
-            if (roll(d) > m->hurt) continue;
             float ago = m->rounds > 1 ? m->first + (m->last - m->first) * i / (m->rounds - 1) : m->first;
-            float more = (fast > 0 ? 0 : 1.0f) + 0.25f * m->each;
-            left -= more * ago * 60 + takes(m->each), fast += more;
+            left -= bleeds(holes) * (before - ago) * 60, before = ago;
+            if (roll(d) < m->hurt) holes += m->each;
         }
-        if (left > 0) {
-            n->blood = left, n->bleeds = fast;
+        left -= bleeds(holes) * before * 60;
+        if (left > 0 && holes < FULL_OF) {
+            n->blood = left, n->holes = holes;
             return;
         }
     }
@@ -571,17 +624,19 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
     if (!d.s) d.s = 1;
     roll(&d), roll(&d);
     Now now[MEN];
-    float side[MEN];
     int nmen = w->nmen;
     You you = {.x = w->x, .y = w->y, .vx = w->vx, .vy = w->vy, .life = 1, .ready = w->ready, .can_take = w->can_take,
                .hand = w->hand, .shots = w->shots, .gap = w->gap, .sure = w->sure};
     for (int i = 0; i < nmen; i++) {
         const Man *m = w->men + i;
         Now *n = now + i;
-        side[i] = cosf(m->cone);
         *n = (Now){.x = m->x, .y = m->y, .look = m->look, .state = m->state, .kind = m->kind, .hears_in = -1, .wait = -1,
-                   .to_x = m->to_x, .to_y = m->to_y, .speed = m->speed, .lined = 0, .dies_in = -1, .lag = LAG + LAGS * roll(&d), .blood = BLOOD};
-        if (m->fat && m->rounds) bled(m, n, &d);
+                   .to_x = m->to_x, .to_y = m->to_y, .speed = m->speed, .lined = 0, .dies_in = -1, .lag = LAG + LAGS * roll(&d), .blood = BLOOD,
+                   .arms = m->arms && roll(&d) < GETS_ARMED ? m->arms : 0, .bare = m->bare, .arms_x = m->arms_x, .arms_y = m->arms_y};
+        if (m->fat && m->known)
+            n->blood = m->blood, n->holes = m->holes;
+        else if (m->fat && m->rounds)
+            bled(m, n, &d);
         if (m->state == CALM) {
             /* he looks every 30 frames and is on to you 15 frames after a look that found you in a free line - whichever
              * way he walks, and hidden again by then or not (bot/minds.py) */
@@ -591,6 +646,8 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
             n->blind = roll(&d) >= m->notices;
             if (!n->blind && m->lit >> since & 1) n->wait = since < 15 ? 15 - since : 0.5f;
             n->check = 30 - since;
+            n->shot_in = 13 * roll(&d);
+            if (m->known) n->check = m->looks_in, n->wait = m->waits, n->shot_in = m->reload;
             if (m->roams) {
                 float most = m->roams + 1;
                 n->roll_in = m->roams + roll(&d) - m->rolled, n->strolls = m->speed;
@@ -602,13 +659,14 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
                 if (late > m->heard && roll(&d) < m->comes) n->hears_in = late - m->heard, n->to_x = m->to_x + 128 * (roll(&d) - 0.5f), n->to_y = m->to_y + 128 * (roll(&d) - 0.5f);
             }
         } else if (m->state == HUNTS) {
-            n->check = 20 * roll(&d);
+            n->check = m->known ? m->looks_in : 20 * roll(&d);
+            n->shot_in = m->known ? m->reload : 5 + 15 * roll(&d);
             aims_for(w, m, n, &d);
             /* (...or he knows better: the logs, 1 of 6 is more than 30 px off after a second - standing still a step from where
              * he saw you last isn't hiding) */
             if (roll(&d) < 0.12f) n->to_x = w->x, n->to_y = w->y;
         } else if (m->state == CHARGES) {
-            n->shot_in = (m->kind == WAITER ? 24 : 12) * roll(&d);
+            n->shot_in = m->known ? m->reload : (m->kind == WAITER ? 24 : 12) * roll(&d);
         } else if (m->state == RISES) {
             n->up_at = WAKES * roll(&d);
         } else if (m->state == DOWN) {
@@ -679,12 +737,14 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
             }
             if (phase == TAKE) {
                 float dx = p->x - you.x, dy = p->y - you.y;
-                float far = dx * dx + dy * dy;
-                if (far < 24 * 24 && you.can_take <= 0) {
+                float far = dx * dx + dy * dy, reach = you.hand == BARE ? 24 : 19;
+                if (far < reach * reach && you.can_take <= 0) {
                     you.hand = p->hand, you.shots = p->shots, you.gap = p->gap, you.sure = p->sure;
                     you.took = 1, you.ready = 0.2f;
                     value += you.life * p->bonus * (1 - 0.1f * t);
                     phase = GO, field = hide, hot = 1;
+                    for (int i = 0; i < nmen; i++) /* (somebody wanted it) */
+                        if (fabsf(now[i].arms_x - p->x) + fabsf(now[i].arms_y - p->y) < 20) now[i].arms = 0;
                 } else if (far < 40 * 40)
                     gx = p->x, gy = p->y, straight = 1;
             }
@@ -768,7 +828,7 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
             Now *n = now + i;
             /* (a calm one out of your line, not close: once in 3 steps will do, for all three) */
             n->passed = n->rests ? n->passed + STEP : STEP;
-            n->rests = n->state == CALM && !n->near_line && n->far2 > 80 * 80 && (i + step) % 3;
+            n->rests = n->state == CALM && !n->bare && !n->near_line && n->far2 > 80 * 80 && (i + step) % 3;
             if (n->rests) continue;
             n->near_line = n->sees = 0;
             if (n->dies_in >= 0 && n->state != DEAD) {
@@ -779,7 +839,7 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
                     value += you.life * w->kill_worth * (1 - 0.1f * t);
                 }
             }
-            if (n->bleeds > 0 && n->state != DEAD && (n->blood -= n->bleeds * FRAMES) <= 0) {
+            if (n->holes > 0 && n->state != DEAD && ((n->blood -= bleeds(n->holes) * FRAMES) <= 0 || n->holes >= FULL_OF)) {
                 n->state = DEAD;
                 you.kills++;
                 value += you.life * w->kill_worth * (1 - 0.1f * t);
@@ -792,7 +852,9 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
                 continue;
             }
             n->far2 = far2;
-            if (far2 > 430 * 430 && n->state != CHARGES && n->kind != WAITER) {
+            /* (one who walks sees you from any distance: an M16 from 434 px, the log of Dec 31, "risk 0.00") */
+            float most = w->men[i].known && w->men[i].reach > 430 ? w->men[i].reach : 430;
+            if (far2 > most * most && n->state != CHARGES && n->kind != WAITER) {
                 n->lined = 0;
                 continue;
             }
@@ -802,7 +864,8 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
                 continue;
             }
             n->near_line = 1;
-            n->sees = sees_to(w, n->x, n->y, eye_x, eye_y);
+            /* (a waiter's guns: how near a wall's edge he still has you isn't known - a free line will do) */
+            n->sees = n->kind == WAITER || sees_to(w, n->x, n->y, eye_x, eye_y);
             n->glass = w->npanes && glass_to(w, n->x, n->y, eye_x, eye_y);
             if (n->glass && (n->kind == BLADE || n->kind == DOG)) n->sees = 0;
             n->lined += STEP;
@@ -818,7 +881,7 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
             if ((n->kind == BLADE || n->kind == DOG) && n->state != CALM && far < chased) {
                 float comes = (far - (you.hand == LOADED ? MUZZLE + 3 : HIS_REACH)) / (n->kind == DOG ? DOG_SPEED : w->men[i].fat ? FAT_SPEED : CHARGE_SPEED);
                 int able = you.hand == LOADED && you.shots > 0 ? 1 : you.hand == KNIFE ? w->men[i].by_blade : you.hand == BARE && w->men[i].by_fist;
-                if (w->men[i].fat && n->bleeds > 0) able = 0; /* (he falls by himself: away from him) */
+                if (w->men[i].fat && n->holes > 2.5f) able = 0; /* (he falls by himself: away from him) */
                 if (!able || you.ready > comes) chased = far, chaser = i;
             }
             /* (the one who's on to you first, a gun before a blade) */
@@ -827,7 +890,9 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
             int enough = n->sent >= (w->men[i].fat ? 9 : n->kind == GUN && n->state == CHARGES ? 3 : 2);
             if (n->lined > n->lag && !enough && turn < best && far < 420 && far > MUZZLE - 1 && !(p->mode & QUIET && n->state == CALM && phase != HIT && far > HOLDS)) best = turn, shoot_at = i;
             /* (an empty gun: at the first one who's on to you, whatever the plan - bot/stealth.py THROW_AT_HIM) */
-            if (you.hand == EMPTY && n->state != CALM && w->men[i].by_fist && n->kind != SITTER && far > 30 && far < near_throw && n->lined > n->lag) near_throw = far, throw_at = i;
+            if (you.hand == EMPTY && n->state != CALM && w->men[i].by_fist && n->kind != SITTER && far < near_throw && n->lined > n->lag) near_throw = far, throw_at = i;
+            /* (...a loaded one too at one no bullet hits any more: at_his_head) */
+            if (you.hand == LOADED && n->state != CALM && n->kind <= BLADE && !w->men[i].fat && w->men[i].by_fist && far < MUZZLE && far < near_throw && n->lined > n->lag) near_throw = far, throw_at = i;
             /* (the press comes early enough for him to run into the swing: bot/act.py SWING_LEAD) */
             if (far < SWING && far2 < near_hit && (you.hand == KNIFE ? w->men[i].by_blade : w->men[i].by_fist)) near_hit = far2, hit_at = i;
         }
@@ -836,7 +901,7 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
             alarm = NEVER - 1;
             for (int i = 0; i < nmen; i++)
                 if (now[i].kind == WAITER && now[i].state == CALM && w->men[i].roams == 2)
-                    now[i].state = CHARGES, now[i].shot_in = 22 + 26 * roll(&d), now[i].strolls = 0;
+                    now[i].state = CHARGES, now[i].shot_in = 22 + 26 * roll(&d), now[i].strolls = 0, value -= you.life * w->alarm_worth;
         }
 
         /* ---- your hands */
@@ -856,10 +921,7 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
                     n->sent++, n->there = far / 960.0f + 0.06f;
                     if (w->men[shoot_at].fat) {
                         float pellets = you.gap <= SLOW_GUN ? 1.0f : far < 60 ? 7.0f : far < 120 ? 5.0f : 3.5f;
-                        if (roll(&d) < FAT_HURT * sure) {
-                            n->bleeds = (n->bleeds > 0 ? n->bleeds : 1.0f) + 0.25f * pellets;
-                            n->blood -= takes(pellets);
-                        }
+                        if (roll(&d) < FAT_HURT * sure) n->holes += pellets;
                     } else if (roll(&d) < sure && n->dies_in < 0)
                         n->dies_in = far / 960.0f + 0.02f;
                     noise(w, &you, now, &d);
@@ -871,9 +933,9 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
                     noise(w, &you, now, &d);
                 }
             } else if (hit_at >= 0 && (you.ready <= -PRESSED || (you.swings > 0 && you.hits < 2 && hit_at != you.missed)) && (you.hand == BARE || you.hand == KNIFE)) {
-                /* (one swing's good for two, the second as late as it lasts) */
+                /* (one swing's good for two, the second as late as it lasts - at one who runs it began way before it got him) */
                 Now *n = now + hit_at;
-                if (you.ready <= -PRESSED) you.ready = you.gap, you.swings = 0.13f, you.hits = 0, you.missed = -1;
+                if (you.ready <= -PRESSED) you.ready = you.gap, you.swings = n->state == CHARGES ? 0.05f : 0.13f, you.hits = 0, you.missed = -1;
                 you.hits++;
                 /* (the logs, at one who runs at you: fists 55 of 58, a blade 96 of 97) */
                 if (roll(&d) < (you.hand == KNIFE ? 0.985f : 0.95f)) {
@@ -882,6 +944,7 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
                         you.kills++;
                         value += you.life * w->kill_worth * (1 - 0.1f * t);
                     } else {
+                        value -= you.life * w->alarm_worth * startles(w, now, you.open, n, &d);
                         falls(w, &you, n, &d);
                         value += you.life * w->kill_worth * 0.5f;
                         if (n->kind == GUN) n->kind = BLADE; /* (his gun falls) */
@@ -890,16 +953,18 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
                 } else
                     you.missed = hit_at;
             }
-            if (phase != THROW && phase != SIT && throw_at >= 0 && you.can_take <= 0 && you.ready <= 0 && lands_on < 0) {
-                lands = near_throw / 600.0f + 0.05f, lands_on = throw_at, hits = 0.76f;
-                you.hand = BARE, you.gap = 0.35f, you.ready = 0.2f;
+            if (phase != THROW && phase != SIT && throw_at >= 0 && you.can_take <= 0 && you.ready <= 0 && lands_on < 0 && !by_weapon(w, &you)) {
+                lands = near_throw / 600.0f + 0.05f, lands_on = throw_at, hits = near_throw < 30 ? THROWN_NEAR : 0.76f;
+                if (you.hand == LOADED) value -= you.life * GUN_GONE;
+                you.hand = BARE, you.shots = 0, you.gap = 0.35f, you.ready = 0.2f;
             }
             if (phase == THROW && you.can_take <= 0 && lands_on < 0) {
                 Now *n = now + p->who;
                 float dx = n->x - you.x, dy = n->y - you.y, far = sqrtf(dx * dx + dy * dy);
-                if (n->near_line && far < 95) {
-                    lands = far / 600.0f + 0.05f, lands_on = p->who, hits = far < 28 ? 0.2f : 0.76f;
-                    you.hand = BARE, you.shots = 0, you.gap = 0.35f;
+                if (n->near_line && far < 95 && !by_weapon(w, &you)) {
+                    lands = far / 600.0f + 0.05f, lands_on = p->who, hits = far < 30 ? THROWN_NEAR : 0.76f;
+                    /* (nothing in hand a moment, then fists: not at once - the simulator, a throw from 14 px, "risk 0.05") */
+                    you.hand = BARE, you.shots = 0, you.gap = 0.35f, you.ready = 0.2f;
                     if (p->hand == KNIFE) value -= you.life * 0.004f; /* a blade less */
                 }
             }
@@ -908,6 +973,7 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
                 if (lands <= 0) {
                     Now *n = now + lands_on;
                     if (n->state != DEAD && n->state != DOWN && roll(&d) < hits) {
+                        value -= you.life * w->alarm_worth * startles(w, now, you.open, n, &d);
                         falls(w, &you, n, &d);
                         if (n->kind == GUN) n->kind = BLADE;
                         value += you.life * w->kill_worth * 0.5f;
@@ -941,12 +1007,17 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
             int sees = n->sees;
             if (n->state == DOWN) {
                 n->up_at -= STEP;
-                if (n->up_at <= 0) n->state = HUNTS, n->kind = NOBODY, n->to_x = n->x, n->to_y = n->y;
+                if (n->up_at <= 0) {
+                    if (n->arms)
+                        n->state = CALM, n->kind = n->arms == 2 ? GUN : BLADE, n->bare = 1, n->shot_in = 13, n->wait = n->hears_in = -1;
+                    else
+                        n->state = HUNTS, n->kind = NOBODY, n->to_x = n->x, n->to_y = n->y;
+                }
                 continue;
             }
             if (n->state == RISES) {
                 n->up_at -= STEP;
-                if (n->up_at <= 0) n->state = sees ? CHARGES : HUNTS, n->kind = GUN, n->check = 0, n->to_x = you.x, n->to_y = you.y, n->look = atan2f(dy, dx), n->shot_in = 5 + 11 * roll(&d);
+                if (n->up_at <= 0) n->state = sees ? CHARGES : HUNTS, n->kind = GUN, n->check = 0, n->to_x = you.x, n->to_y = you.y, n->look = atan2f(dy, dx), n->shot_in = m->known ? FIRST_SHOT : 5 + 11 * roll(&d);
                 continue;
             }
             if (n->kind == NOBODY) continue;
@@ -955,10 +1026,26 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
             /* (one with a blade who only looks for you, right by you: the logs, 13 deaths in 5 s of that) */
             if (n->kind == BLADE && n->state == HUNTS && !m->fat && sees && far < BY_YOU) you.life *= 1 - HITS_BY_YOU * STEP;
             if (n->kind == SITTER) {
-                /* (we know which way he looks, bot/posts.py: in front of him twice as fast, hardly ever from behind) */
-                float rate = far < 120 ? 0.75f : far < 200 ? 0.35f : far < 330 ? 0.7f : 0.02f;
-                if (m->cone < 3.1f) rate = dx * cosf(m->look) + dy * sinf(m->look) > far * side[i] ? 1.5f : 0.08f;
-                if (sees && roll(&d) < rate * STEP) n->state = RISES, n->up_at = WAKES + 0.05f * roll(&d);
+                /* he looks every 30 frames too, at once up if he minds you - but only from REACH px on (the logs of Dec 28 to
+                 * 31: a line from closer than 130 px, 9 of 10 up within 0.7 s, further off 1 of 6 and most of those in the end
+                 * closer. The 0.75 in a second here till then: the bot walked at one with a golf club, 5 of 9 dead) */
+                int in = sees && far < m->reach;
+                if (!in) n->out = 1;
+                else if (n->out) n->out = 0, n->blind = roll(&d) >= (m->known ? m->finds : 0.88f);
+                n->check -= STEP * 60;
+                int up = n->check <= 0 && in && !n->blind;
+                if (n->check <= 0) n->check += m->known ? m->cycle : 30;
+                if (up && m->known) n->state = RISES, n->up_at = GETS_UP;
+                else if (up || (!m->known && sees && roll(&d) < SITS_AFAR * STEP)) n->state = RISES, n->up_at = WAKES + 0.05f * roll(&d);
+                continue;
+            }
+            if (n->bare) {
+                float ax = n->arms_x - n->x, ay = n->arms_y - n->y, go = sqrtf(ax * ax + ay * ay);
+                if (!n->arms) continue;
+                if (go < 12)
+                    n->bare = 0, n->check = 30 * roll(&d), n->blind = roll(&d) >= 0.92f, n->off_way = 1, n->strolls = 0;
+                else
+                    n->x += ax / go * RUNS_FOR_IT * STEP, n->y += ay / go * RUNS_FOR_IT * STEP;
                 continue;
             }
             if (n->state == CALM) {
@@ -996,25 +1083,33 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
                     n->x = a[0] + (b[0] - a[0]) * part, n->y = a[1] + (b[1] - a[1]) * part, n->look = b[2];
                     if (w->ndoors) opens(&you, pushes(w, you.open, n->x, n->y), t);
                 }
-                int in = sees && m->roams < 2 && (far < m->reach || n->glass);
+                int in = sees && m->roams < 2 && (far < (m->stands > 0 && n->sharp && m->reach < HEARS ? HEARS : m->reach) || (n->glass && m->stands <= 0));
                 /* (out of his line, and in it again from somewhere else: another look) */
                 if (!in) n->out = 1;
-                else if (n->out) n->out = 0, n->blind = roll(&d) >= (n->kind == DOG ? 0.55f : m->deaf ? 0.45f : 0.92f);
+                else if (n->out) n->out = 0, n->blind = roll(&d) >= (m->known ? (m->notices < 0.05f ? 0 : m->finds) : n->kind == DOG ? 0.55f : m->deaf ? 0.45f : 0.92f);
                 if (n->blind) in = 0;
                 n->check -= passed * 60;
                 if (n->wait >= 0) {
                     n->wait -= passed * 60;
                     if (n->wait <= 0) {
                         n->wait = -1;
-                        /* (hidden by now: he comes all the same) */
+                        /* (hidden by now: some forget you, the others come all the same) */
                         if (sees)
-                            n->state = CHARGES, n->speed = 0, n->shot_in = 13 * roll(&d);
+                            n->state = CHARGES, n->speed = 0;
+                        else if (m->known && roll(&d) < m->forgets)
+                            n->check = 30;
                         else
-                            n->state = HUNTS, n->check = 20 * roll(&d), n->to_x = you.x, n->to_y = you.y;
+                            n->state = HUNTS, n->check = 20, n->to_x = you.x, n->to_y = you.y;
                     }
                 } else if (n->check <= 0) {
-                    n->check += 30;
-                    if (in) n->wait = 15;
+                    n->check += 30, n->sharp = 0;
+                    /* (a dog doesn't think twice - the logs, 27 of 27: the look finds you and he's off, where the men wait 15
+                     * frames. The bot went past a calm one, 25 px, "risk 0.07": bitten). Nor one with a gun who has you
+                     * through glass: 21 of 21 aimed right away) */
+                    if (in && (n->kind == DOG || (n->glass && n->kind == GUN)))
+                        n->state = CHARGES, n->speed = 0;
+                    else if (in)
+                        n->wait = 15;
                 }
                 continue;
             }
@@ -1022,8 +1117,9 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
                 n->check -= FRAMES;
                 if (n->check <= 0) {
                     n->check += 20;
-                    if (sees && !n->glass && far < HUNT_SEES && roll(&d) < sharp(n->kind)) {
-                        n->state = CHARGES, n->speed = HUNT_SPEED, n->shot_in = 5 + 15 * roll(&d);
+                    /* (the logs: 11 on their hunt stopped by a window and shot through it) */
+                    if (sees && (!n->glass || (m->known && n->kind == GUN)) && (m->known || far < HUNT_SEES) && roll(&d) < sharp(n->kind)) {
+                        n->state = CHARGES, n->speed = HUNT_SPEED;
                     }
                 }
                 if (n->state == HUNTS) {
@@ -1045,7 +1141,7 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
             }
             /* CHARGES */
             if (!sees) {
-                if (n->kind != WAITER) n->state = HUNTS, n->check = 20 * roll(&d), n->to_x = you.x, n->to_y = you.y;
+                if (n->kind != WAITER) n->state = HUNTS, n->check = 20, n->to_x = you.x, n->to_y = you.y;
                 else if (m->roams == 2) n->shot_in = 12 + 15 * roll(&d); /* (his gun stays out) */
                 else n->state = CALM, n->check = 15;
                 continue;
@@ -1303,7 +1399,7 @@ void ahead_ready(const World *w) {
 }
 
 /* the sizes of what core/ahead.py hands over, and the number of these rules: an older ahead.ready isn't it */
-#define RULES 90
+#define RULES 105
 int32_t ahead_size(int32_t what) {
     const int32_t sizes[] = {sizeof(World), sizeof(Man), sizeof(Plan), sizeof(Bullet), RULES};
     return sizes[what];

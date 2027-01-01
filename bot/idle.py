@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from core.path import blocked_cells, cell_of, middle, steps_map, steps_to
 from core.scenes import save_doors, save_solid
 
-from . import ahead, game, stealth, ways
+from . import ahead, focus, game, stealth, ways
 from .boxes import Plan
 from .config import REACH
 
@@ -29,6 +29,7 @@ LONGEST = 8.0  # ...but not longer than this either
 OTHERS = 8.0  # s: the other rules' turn
 GO = 4.0  # s: on the way to the closest one, at most
 MOST_STEPS = 200  # cells
+ALL_ROUND = 400  # ...all round the house
 SHUT_IN = 100  # px: the cells learned solid so near can shut you in
 # nobody left on the floor and you stand there all the same (the test of Dec 31, level 8: 4 of 7 times on the way down
 # from the top, 18 minutes once): to one of its stairs, the next time to the other
@@ -144,11 +145,11 @@ def waits_for(eyes, plan):
     return None
 
 
-def closest(eyes, blocked=None):
+def closest(eyes, blocked=None, most=MOST_STEPS):
     """(how many cells, where) of the closest one there's a way to - None: nobody. blocked: these cells instead."""
     if blocked is None:
         blocked = eyes.blocked | eyes.learned
-    steps = steps_map(eyes.you, blocked, MOST_STEPS, eyes.area)
+    steps = steps_map(eyes.you, blocked, most, eyes.area)
     best = None
     for card, xy in eyes.hidden.items():
         if card in eyes.harmless or card in eyes.only_shot:
@@ -172,6 +173,10 @@ def shut_in(eyes, legs):
     """No way to anybody: because of a "fake" door, cells we only bumped into, or learned solid round here? Then
     they're wrong - forgotten -> True. (the logs: 55 minutes between 7 such cells, level 7's elevator)
     """
+    if closest(eyes, most=ALL_ROUND) is not None:
+        # (a long way round is a way too - the log of Dec 31, level 10: round the house to its back, two doors there that
+        # never open "aren't fake", pushed at them for 4 minutes)
+        return False
     fakes = game.fake_doors.get(eyes.scene, [])
     behind = set(blocked_cells([tuple(box) for box in fakes]))
     if fakes and closest(eyes, (eyes.blocked | eyes.learned) - behind):
@@ -238,6 +243,10 @@ def empty(plan, eyes, stood, now):
 
 def go_on(plan, eyes, hands, legs, now):
     """(see the top)"""
+    said = focus.watch(eyes, hands, legs, now)
+    if said is not None:
+        # (nothing helps then - the keys go on, it may hear them again)
+        return replace(plan, text=said)
     done = (len(eyes.hidden), len(eyes.down_since), eyes.hand, eyes.scene)
     if math.dist(eyes.you, state.spot) > SPOT or done != state.done:
         going = state.going

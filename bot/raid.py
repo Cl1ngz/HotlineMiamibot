@@ -8,18 +8,23 @@
 # through them - touched by it: dead. So the way out is looked for in time, like in bot/stealth.py: each cell, each
 # tick, who looks there and where the laser is then.
 # They walk the same rounds every time (bot/rounds.py): once we know them, the whole way out is worked out once, from
-# its end to its start - what each cell at each moment costs till we're out (see from_end).
+# its end to its start - what each cell at each moment costs till we're out: core/raid.c (no compiler: from_end here).
+# Their line isn't death at once: under a second of it nearly never, and a shot into one of them stuns him - so one who
+# has us for a while is shot at on the run (see strike). And a way that got us out once is gone again (bot/escapes.py).
 import math
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import numpy as np
 
+from core import raid as solver
+from core.danger import cuts, line_rows
 from core.legs import keys_toward
 from core.path import CELL, cell_of, middle, steps_map
-from core.walls import is_outer
+from core.walls import is_outer, pane_lines
 
-from . import rounds, stealth, ways
+from . import escapes, heads, patrol, rounds, stealth, ways
 from .boxes import Plan
 from .stealth import AHEAD, TICK
 
@@ -35,6 +40,7 @@ MOVE = 0.0005  # a step for nothing costs this, else it goes to and fro waiting
 # Dec 29 and 30: 12 tries of 12 over 0.5-1.6 s after he had a free line, he 26-170 px away and going any way, 60-100 degrees
 # off mostly - and 40 times through glass for 0.1-1.2 s, nothing. The cone of 65 degrees here till then: wrong)
 SEES, A_SECOND = 290, 2.0
+BY = 6  # px
 LATELY = 0.25  # s: his way over this long
 WALKED = 20  # px/s
 JUMP = 40  # px: another one's card
@@ -57,8 +63,30 @@ CALM_SECOND = 0.03
 # s: with their rounds known we look so far ahead; they walk in so long after the last man gave up
 WHOLE, WALK_IN = 12.0, 1.2
 AGAIN_AFTER = 0.5  # s: the whole of it worked out again that often at most
+# --- how they are, for core/raid.c (170 raids in the logs of Dec 28 to 31): deaths a second in the line of a calm one, of
+# one who's after you, after 0.9 s without a break, after 1.05 s; he leaves his round 0.6 s after he has you in it (he
+# looks every half a second, then turns to you), comes at 120 px/s
+LAW = dict(sees=290, acts=0.6, waits=0.1, chases=120)
+SHOT = dict(calm=0.1, hunts=0.5, late=1.0, shoots=6.0)
+COSTS = dict(second=0.01, move=MOVE, forgets=1.0)
+AFTER = 5.3  # s: once they saw us we look so far ahead
+ACTS_AT = 0.35  # s in his line: he's about to come
+# s on their clock: till then one of the ways that worked can be taken, a bit later too - with their looks known unless
+# one worked out for these looks is that much safer (the simulator, looks at 6 moments: 59 of 72 out so, 47 on new ones)
+JOINS_BY, SAFER = 1.5, 0.1
+TURNS = 0.2  # s: his wait is over (bot/heads.py "alert"), he turns to us, then he comes
+ARMS = 0.5  # s after that his gun's up: as in core/raid.c
+# --- a shot stuns him (hotlinemiami.fandom.com/wiki/Police), a blade or a fist puts him down for a while: at one who has
+# had us in his line so long, or is so close
+STUN_AFTER, STUN_FAR, HIT_FAR = 0.45, 260, 60
+THROW_FAR, CLOSE_BY, SEEN = 90, 45, 0.15
+STUNNED = 0.45  # s
+# --- their counters till the next look (bot/heads.py): so close together it's one moment; seen so for that long
+SAME_LOOK, LOOKS_SURE = 0.04, 0.12  # s
 STAIRS_BY = 22  # px: closer than this other stairs take you
 FAR = 250  # cells
+GOT_OUT = 80  # px: gone this close to the way out: we got out
+OFF_WAY = 40  # px: this far from where the way we go again has us now: we lost it
 AT_CAR = 60  # px: the last bit is bot/decide.py's
 
 
@@ -82,14 +110,35 @@ class State:
     whole_from: float = 0.0
     whole_at: float = -math.inf
     news: bool = False
+    clock: dict = field(default_factory=dict)  # {card: s he has had us in his line}
+    clock_at: float = -math.inf
+    comes: dict = field(default_factory=dict)  # {one of them: after us since then}
+    sees: set = field(default_factory=set)  # the ones who have us in it now
+    shot: tuple = (None, -math.inf)  # the last one shot at, when
+    old: list | None = None  # the way we go again: [(when on their clock, a spot)]
+    begun: bool = False
+    # when they look, on their clock, every LOOKS s (bot/heads.py): the last few times we worked it out, and it
+    phases: list = field(default_factory=list)
+    phase: float | None = None
+    chosen: float | None = None  # ...the one we chose our way for
+    last: tuple | None = None  # (you, the goal) of the last frame
 
 
 state = State()
+# ...on each floor the last time: the same every try of an evening
+phases = {}
+# the last whole way out worked out: {what for: (core/raid.py Floor, its table)} - the same for every try here, None: it
+# couldn't. The next one is worked out beside the game (1 s), what for: `job`
+known = {}
+thread = ThreadPoolExecutor(1)
+job = None  # (its work, what for)
 
 
 def watch(eyes, now):
     """Every frame."""
     if eyes.scene != state.scene or eyes.arrived_at != state.came:
+        if state.begun and state.last is not None:
+            escapes.over(math.dist(*state.last) < GOT_OUT)
         keep()
         state.__init__()
         state.scene, state.came = eyes.scene, eyes.arrived_at
@@ -97,7 +146,7 @@ def watch(eyes, now):
         return
     if not state.on and (eyes.police or eyes.lasers or eyes.given_up):
         state.on, state.since = True, now
-        rounds.start(eyes.scene, now + WALK_IN)
+        rounds.start(eyes.scene, now + WALK_IN, patrol.walls_of(eyes))
         print("\nTHE POLICE - out of here")
     if not state.on:
         return
@@ -128,6 +177,9 @@ def watch(eyes, now):
         if tick:
             man.trail.append(xy)
     state.men = men
+    heads.frame(eyes.shelf, now, list(men), more=True)
+    when_they_look(now)
+    clocks(eyes, now)
     for card, (x, y, period) in eyes.lasers.items():
         seen = state.lasers.setdefault(card, deque())
         seen.append((now, x))
@@ -136,6 +188,59 @@ def watch(eyes, now):
         state.ends[card] = y, period
     for card in set(state.lasers) - set(eyes.lasers):
         del state.lasers[card]
+
+
+def when_they_look(now):
+    """Their counters to the next look, all the same? The same moment again and again: we know when they look."""
+    calm = [heads.of(card) for card in state.men]
+    calm = [head for head in calm if head is not None and head.state == heads.CALM]
+    found = [
+        (now + head.look / 60 - rounds.state.since) % solver.LOOKS
+        for head in calm
+        if head.alert < 0
+    ]
+    if not found:
+        return
+    first = state.phases[0][1] if state.phases else found[0]
+    off = max(abs(apart_in(one, first)) for one in found)
+    if off > SAME_LOOK:
+        state.phases, state.phase = [], None
+        return
+    state.phases = [*state.phases[-20:], (now, found[0])]
+    if now - state.phases[0][0] > LOOKS_SURE and len(state.phases) > 3:
+        if state.phase is None or abs(apart_in(found[0], state.phase)) > SAME_LOOK:
+            state.phase = phases[state.scene] = found[0]
+
+
+def apart_in(one, other):
+    """How far one moment of their clock is from the other, -LOOKS / 2 to LOOKS / 2."""
+    half = solver.LOOKS / 2
+    return (one - other + half) % solver.LOOKS - half
+
+
+def clocks(eyes, now):
+    """How long each of them has had us in his line: it goes down again out of it."""
+    took = min(0.1, max(0.0, now - state.clock_at))
+    state.clock_at = now
+    rows = eyes.line_rows
+    for card, man in state.men.items():
+        sees = math.dist(man.xy, eyes.you) < SEES and not (
+            rows is not None and len(rows) and cuts(man.xy, *eyes.you, rows).any()
+        )
+        (state.sees.add if sees else state.sees.discard)(card)
+        was = state.clock.get(card, 0.0)
+        state.clock[card] = was + took if sees else max(0.0, was - took)
+        head = heads.of(card) if state.phase is not None else None
+        if head is not None and head.state == heads.CALM and head.alert < 0:
+            state.clock[card] = 0.0  # (in his line, but he hasn't looked yet)
+        if (
+            card == state.shot[0]
+            and now - state.shot[1] < STUNNED
+            and man.speed < WALKED
+        ):
+            state.clock[card] = 0.0
+    for card in set(state.clock) - set(state.men):
+        del state.clock[card]
 
 
 def keep():
@@ -221,8 +326,17 @@ def goal_of(eyes):
     return None
 
 
-def looked(floor, xy):
-    """How likely he gets you in a second in each cell - he's there."""
+def looked(floor, xy, known=False):
+    """How likely he gets you in a second in each cell - he's there, `known`: to a few px (his round)."""
+    if known:
+        # (from all sides of that spot: you aren't in your cell's middle either)
+        x, y = xy
+        spots = [(x, y), (x - BY, y), (x + BY, y), (x, y - BY), (x, y + BY)]
+        looks = [
+            stealth.look_from(floor, spot, False, SEES, bullets=True, glass=True)
+            for spot in spots
+        ]
+        return sum(looks) * np.float32(A_SECOND / len(looks))
     seen = stealth.look_from(floor, xy, True, SEES, bullets=True, glass=True)
     return seen * np.float32(A_SECOND)
 
@@ -268,6 +382,15 @@ def steps_out(eyes, floor, you, goal):
     return steps
 
 
+def cells_to_go(eyes, you, goal):
+    """state.steps: from each cell out."""
+    key = (eyes.scene, cell_of(goal), len(eyes.blocked))
+    if state.steps_for != key:
+        floor = stealth.ready_floor(eyes)
+        state.steps_for, state.steps = key, steps_out(eyes, floor, you, goal)
+        state.whole = None
+
+
 def from_end(floor, walls, steps, now):
     """What each cell costs from each step on till we're out, [step, row, column], with everybody on his round."""
     walkers, late = rounds.ahead(now), now - rounds.state.since
@@ -280,7 +403,7 @@ def from_end(floor, walls, steps, now):
         for walker in walkers:
             there = walker.at(late + t * TICK)
             if there is not None:
-                look = np.maximum(look, looked(floor, there[0]))
+                look = np.maximum(look, looked(floor, there[0], True))
         looks.append(look * np.float32(STEP) + a_step)
     out = np.full(
         (many + SLANTS + 1, floor.h + 2, floor.w + 2), stealth.BIG, dtype=np.float32
@@ -324,7 +447,7 @@ def search(eyes, you, goal, now):
         for walker in walkers:
             there = walker.at(clock + t * TICK)
             if there is not None and math.dist(there[0], you) < SEES + AHEAD * CELL:
-                looks[t] += looked(floor, there[0])
+                looks[t] += looked(floor, there[0], True)
     for card in rounds.state.free:
         man = state.men.get(card)
         if man is None or math.dist(man.xy, you) > SEES + AHEAD * CELL:
@@ -383,11 +506,6 @@ def search(eyes, you, goal, now):
             closer = came < best
             best[closer], froms[t][closer] = came[closer], n
         costs[t, 1:-1, 1:-1] = np.minimum(best + walls, stealth.BIG)
-    # from each cell out: cells to go
-    key = (eyes.scene, cell_of(goal), len(eyes.blocked))
-    if state.steps_for != key:
-        state.steps_for, state.steps = key, steps_out(eyes, floor, you, goal)
-        state.whole = None
     # (there already at step t, or at the end of what we see and so many cells to go)
     steps = np.arange(STEPS + 1)
     if walkers:
@@ -416,8 +534,207 @@ def search(eyes, you, goal, now):
     return way[::-1], cost
 
 
+def ready(eyes, floor, goal):
+    """The floor for core/raid.py, once their rounds are known - None: not (yet)."""
+    global job
+    walkers = [w for w in rounds.state.walkers if w.born < WHOLE]
+    if not solver.READY or not walkers or state.steps is None:
+        return None
+    born = tuple((round(w.born, 1), w.way.astype(int).tobytes()) for w in walkers)
+    phase = phases.get(eyes.scene) if state.phase is None else state.phase
+    looks = None if phase is None else round(phase / SAME_LOOK) * SAME_LOOK
+    same = (eyes.scene, cell_of(goal), hash(frozenset(eyes.blocked)), hash(born))
+    key = (*same, looks)
+    if key in known:
+        return known[key]
+    if job is None:
+        free = floor.free & (other_stairs(eyes, floor, goal, eyes.you) == 0)
+        out = state.steps == state.steps.min()
+        togo = state.steps * np.float32(CELL / 180)
+        lines = line_rows(eyes.sight_lines + pane_lines(eyes.windows))
+        cops = [(w.born, w.way.copy()) for w in walkers]
+        # (a laser: when it's where, we only see once it's here - from here on each time then)
+        corner, laser = (float(floor.X[0, 0]), float(floor.Y[0, 0])), bool(state.lasers)
+
+        olds = [] if laser or looks is None else escapes.ways_to(eyes.scene, goal)
+
+        def work():
+            made = solver.Floor(
+                *(free, out, togo, corner, lines, cops),
+                *(rounds.EVERY, WHOLE, AFTER),
+                looks=looks,
+                **{**LAW, **SHOT, **COSTS},
+            )
+            whole = None if laser else made.whole(ways=[way for *_, way in olds])
+            return made, whole, olds
+
+        job = thread.submit(work), key
+    work_, what = job
+    # (till it's there: the same without their looks, or with the last try's)
+    before = next((one for old, one in known.items() if old[:-1] == same), None)
+    if not work_.done():
+        return before
+    job = None
+    for old in [old for old in known if old[:-1] != same or old == what]:
+        del known[old]
+    while len(known) > 2:
+        del known[next(iter(known))]
+    known[what] = None if work_.exception() else work_.result()
+    return known.get(key) or before
+
+
+def laser_table(eyes, floor, solved, late):
+    """[step, row, column] how likely the laser kills whoever is there then - None: there's none."""
+    if not state.lasers:
+        return None
+    table = np.zeros((solved.steps + SLANTS + 1, floor.h, floor.w), dtype=np.float32)
+    first = min(len(table) - 1, max(0, round(late / STEP)))
+    when = np.arange(len(table) - first) * STEP
+    for rows, x, off, left, right in in_laser(eyes, floor, when):
+        far = np.abs(floor.X[0][None, :] - x[:, None]) - off[:, None]
+        far = np.maximum(far, np.maximum(left - floor.X[0], floor.X[0] - right)[None])
+        hit = np.where(far < TOUCH, DEATH, np.where(far < CLOSE, BY_IT, 0.0))
+        part = table[first:]
+        part[:, rows] = np.maximum(part[:, rows], hit[:, None, :].astype(np.float32))
+    return table
+
+
+def again(you, late):
+    """The way that worked before, from here on: ([(when, a spot)], 0) - None: there's none, or we lost it."""
+    if state.old is None:
+        return None
+    left = [(when - late, spot) for when, spot in state.old if when > late]
+    here = [spot for when, spot in state.old if when <= late]
+    # (still on our way to where it starts: he stood there then)
+    on_it = here and here[-1] != state.old[0][1]
+    if len(left) < 2 or on_it and math.dist(here[-1], you) > OFF_WAY:
+        state.old = None
+        return None
+    first = here[-1] if here else left[0][1]
+    if left[0][1] != first:
+        first = left[0][1]  # (on the go: never back to where we should have been)
+    return [(0.0, first)] + left, 0.0
+
+
+def choose(eyes, you, goal, late):
+    """Their looks are known: one of the ways that worked, or a new one - which is the safest with these looks?"""
+    found = ready(eyes, stealth.ready_floor(eyes), goal)
+    if found is None or found[1] is None or state.chosen == state.phase:
+        return
+    if late > JOINS_BY or phases.get(eyes.scene) != state.phase:
+        return
+    _, whole, olds = found
+    if len(whole[2]) != len(olds):
+        return
+    state.chosen = state.phase
+    fresh = found[0].way(whole, you, late)[1]
+    fresh = escapes.reckon(fresh, escapes.record(eyes.scene))
+    offers = []
+    for (one, delay, way), cost in zip(olds, whole[2]):
+        first = escapes.joins(way, you, late)
+        if first is not None:
+            cost = escapes.reckon(cost, escapes.record(eyes.scene, one, delay))
+            offers.append((cost, len(offers), one, delay, way[first:]))
+    cost, _, one, delay, way = min(
+        offers, default=(1, 0, None, 0, []), key=lambda o: o[:2]
+    )
+    if one is None or cost > fresh + SAFER:
+        state.old = None
+        escapes.take(None, 0)
+    else:
+        state.old = [(late, way[0][1])] + way
+        escapes.take(one, delay)
+
+
+def noticed(card, seen):
+    """Is one of them on to us? By his own numbers (bot/heads.py), else by how long he has had us in his line."""
+    head = heads.of(card) if state.phase is not None else None
+    if head is None:
+        return seen >= ACTS_AT
+    return head.state != heads.CALM or head.alert >= 0
+
+
+def comes_at(card, now):
+    """When he comes after us - the first time we ask, kept."""
+    if card not in state.comes:
+        head = heads.of(card) if state.phase is not None else None
+        wait = 0.0 if state.men[card].speed > WALKED else 0.2
+        if head is not None and head.state == heads.CALM and head.alert >= 0:
+            wait = head.alert / 60 + TURNS
+        state.comes[card] = now + wait
+    return state.comes[card]
+
+
+def think(eyes, you, goal, now):
+    """The way out by core/raid.c: ([(when, a spot)], what it costs) - None: their rounds aren't known."""
+    floor = stealth.ready_floor(eyes)
+    found = ready(eyes, floor, goal)
+    if found is None:
+        return None
+    solved, whole, _ = found
+    late = now - rounds.state.since
+    off = rounds.off_round(late)
+    walkers = [w for w in rounds.state.walkers if w.born < WHOLE]
+    calm = [n not in off for n in range(len(walkers))]
+    chasers = [card for card in rounds.state.free if card in state.men]
+    # (he has looked and seen us: a moment more and his round's over)
+    for card, seen in state.clock.items():
+        if not noticed(card, seen) or card in chasers:
+            continue
+        chasers.append(card)
+        for n, walker in enumerate(walkers):
+            there = walker.at(late)
+            at = state.men[card].xy
+            if there is not None and math.dist(there[0], at) < rounds.ON_IT:
+                calm[n] = False
+    seen = max(state.clock.values(), default=0.0)
+    if whole is not None and not chasers and seen == 0 and late < WHOLE - 1:
+        return solved.way(whole, you, late)
+    men = []
+    for card in chasers:
+        man, comes = state.men[card], comes_at(card, now)
+        waits = 0.0 if man.speed > WALKED and comes <= now else max(0.0, comes - now)
+        men.append((*man.xy, waits, max(0.0, comes + ARMS - now)))
+    for card in set(state.comes) - set(chasers):
+        del state.comes[card]
+    laser = laser_table(eyes, floor, solved, late)
+    return solved.now(you, late, calm, men, seen, laser)
+
+
+def strike(eyes, hands, step, now):
+    """One of them has us for a while, or stands in the way: hit him on the run - a shot stuns him, a blade or a fist puts
+    him down, an empty gun is thrown at him."""
+    loaded = eyes.gun and eyes.ammo != 0
+    near = STUN_FAR if loaded else THROW_FAR if eyes.gun else HIT_FAR
+    found = []
+    for card, man in state.men.items():
+        far, seen = math.dist(man.xy, eyes.you), state.clock.get(card, 0.0)
+        long = seen > STUN_AFTER or far < CLOSE_BY and seen > SEEN
+        if far < near and long and card in state.sees:
+            found.append((far >= CLOSE_BY, -seen, far, card))
+    if not found:
+        return step
+    card = min(found)[3]
+    man = state.men[card]
+    eyes.target, eyes.spots[card], eyes.going[card] = card, man.xy, man.way
+    eyes.shooters[card] = man.xy
+    eyes.lying = eyes.getting_up = eyes.behind_door = eyes.door_shot = False
+    eyes.closing = eyes.nearing = 0.0
+    step.cease, step.force, step.throw = False, True, bool(eyes.gun and not loaded)
+    step.text = "AT HIM, " + step.text
+    return step
+
+
 def plan(eyes, hands, you, now):
     """(see the top)"""
+    step = way_out(eyes, hands, you, now)
+    return step if step is None else strike(eyes, hands, step, now)
+
+
+def way_out(eyes, hands, you, now):
+    """The next steps of it, None: no police here."""
+    if hands.shot_at in state.men:
+        state.shot = hands.shot_at, hands.hit_at
     # (they're here: the last one of the others doesn't matter any more - the logs: 2.7 s after him, the way cut off)
     if not state.on or eyes.still and not eyes.police or eyes.area is None:
         return None
@@ -425,13 +742,27 @@ def plan(eyes, hands, you, now):
     if goal is None:
         return None
     far = math.dist(goal, you)
+    late = now - rounds.state.since
+    if not state.begun and rounds.state.seen and not state.lasers:
+        # (a laser is never where it was the last time)
+        state.begun = True
+        state.old = escapes.begin(eyes.scene, goal, you, late)
+    if state.begun:
+        escapes.note(late, you)
+    state.last = you, goal
     if goal == eyes.car and far < AT_CAR:
         return None
     if now - state.plan_at >= PLAN_EVERY or not state.way:
-        state.way, state.cost = search(eyes, you, goal, now)
+        cells_to_go(eyes, you, goal)
+        if state.phase is not None:
+            choose(eyes, you, goal, late)
+        found = again(you, late) or think(eyes, you, goal, now)
+        state.way, state.cost = found or search(eyes, you, goal, now)
         state.plan_at = now
     late = now - state.plan_at
     text = f"PAST THE POLICE {far:3.0f} away, risk {state.cost:.2f}"
+    if state.old is not None:
+        text = f"PAST THE POLICE {far:3.0f} away, the way that worked before"
     # the spot we're to be at now, and the next other one: not yet time to go there?
     here = [spot for when, spot in state.way if when <= late + STEP / 2][-1]
     left = [(when, spot) for when, spot in state.way if when > late and spot != here]
@@ -444,6 +775,9 @@ def plan(eyes, hands, you, now):
         # (the legs go as fast as they can: a wait on the way is a stop - in the cell's middle, the laser is close)
         keys = keys_toward(you, here, OFF)
         return Plan(stand=True, steer=keys, cease=True, text="WAITING, " + text)
+    if stands - late > EARLY:
+        # (not there yet: where the way we go again starts)
+        return Plan(goal=here, close_enough=0, sneak=True, cease=True, text=text)
     # (up to the next stop)
     way = [here, left[0][1]]
     for (_, last), (_, spot) in zip(left, left[1:]):

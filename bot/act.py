@@ -87,6 +87,7 @@ LONG_SHOT = 420
 SHELL_FAR = 210  # a shotgun at a gunman: from here at most (13 of 18 died 200-250 away, the rest came)
 # press this early against one who comes nearer (the swing's there 2-3 frames after the press, and lasts 0.13 s)
 SWING_LEAD = 0.06
+SURE_HIT = 28  # px: from here it gets him whichever way you walk
 # a bullet flies this fast (px/s; another gun's: weapon_names.json "fires") and is out this long after the press: aim
 # where he'll be then - 110 px away one who runs across is 20 px on
 BULLET, AIM_LATE = 960, 0.03
@@ -324,6 +325,15 @@ def reach_of(eyes):
             reach = min(reach, RUSH_SHOT if eyes.closing > GRAZE_RUSH else SURE_SHOT)
         return reach
     return REACH + max(0.0, eyes.nearing) * SWING_LEAD
+
+
+def leaving(plan, eyes, xy, far):
+    """A swing at one who doesn't run at you, and the way goes off him: into the air (the simulator: fists from 37 px,
+    two steps back, he came while they weren't ready again)."""
+    if eyes.gun or far < SURE_HIT or eyes.nearing > GRAZE_RUSH or not plan.way:
+        return False
+    ahead = next((spot for spot in plan.way if math.dist(spot, eyes.you) > 8), None)
+    return ahead is not None and math.dist(ahead, xy) > far + 2
 
 
 def grazes(you, xy, boxes):
@@ -589,6 +599,7 @@ def act(plan, eyes, hands, now):
                 )
             )
             and not plan.cease
+            and not leaving(plan, eyes, xy, far)
             and not eyes.dud
             and not (eyes.gun and sets_off(eyes, aim))
             and (plan.force or not held_for_graze(hands, eyes, aim, now))
@@ -652,8 +663,8 @@ def act(plan, eyes, hands, now):
         and eyes.target is not None
         and not eyes.getting_up
         and math.dist(eyes.spots[eyes.target], eyes.you) < THROW_RANGE
-        # never a loaded gun, whoever planned it
-        and loadout.held(eyes)[0] in ("empty", "blade")
+        # never a loaded gun, whoever planned it - but at one no bullet of it hits any more
+        and loadout.held(eyes)[0] in ("empty", "blade", plan.even_loaded and "gun")
         and hands.right_up_at is None
         and (now >= hands.next_grab or swapped)
         and (

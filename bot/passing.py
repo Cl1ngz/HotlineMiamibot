@@ -19,7 +19,7 @@ from core.tries import STUCK_FOR, Look, Man, Tries
 from core.weapons import gun_frame, held_rank, pictures
 from tools.moments import code_sum, version
 
-from . import game, ways
+from . import escapes, focus, game, ways
 from .config import EMPTY_HANDS
 from .menu import Restart
 
@@ -34,6 +34,7 @@ DEAD_SURE = 1.5
 DEAD_MAYBE = 8.0  # ...nobody known alive: a score screen, a talk - R does nothing there
 R_EVERY = 1.5
 R_MOST = 10
+R_SELDOM = 15.0  # s: ...after that
 # killed so many times in a row on a floor with nobody killed there: from the level's start (the log of Dec 29: the game
 # put you back 23 px from the police, dead every 3 s for the last 4 minutes)
 VAIN_MOST = 4
@@ -45,10 +46,11 @@ tries = None  # core/tries.py, None: not counting
 history = None
 levels = None
 menu = None  # the Restart going on
-# floors where the menu didn't start the level again: not there any more. On OFF_AFTER of them: nowhere (the test of
-# Dec 31: it failed in the tutorial, and then no level began again)
-no_restart = set()
-OFF_AFTER = 3
+# {floor: [how often the menu didn't start the level again there, no more tries before]}: only there, and not for good
+# (the test of Dec 31: it failed in the tutorial, and then no level began again. The next one: levels 10 and 11 taken
+# for tutorials, 133 deaths in a row by the police)
+no_restart = {}
+RETRY_MENU = 90.0  # s, twice as long after two failures...
 goal = 0  # tries of each level the test wants, 0: no test
 only_menu = False  # hmbot.py --menu: the menu once, then stop
 off = False  # the menu doesn't work here: the tries count as they come
@@ -157,6 +159,9 @@ def look(eyes, text, now):
         esc_at = now
     if not eyes.lines:
         return  # the loading screen
+    if focus.state.deaf:
+        tries.wait(now)  # (another window is in front: that's no try)
+        return
     men = {
         card: Man(
             xy,
@@ -207,9 +212,11 @@ def press_r(now):
     known = tries.last is not None and tries.last.men
     if now - tries.hidden_at < (DEAD_SURE if known else DEAD_MAYBE):
         return
-    if r_left > 0 and (next_r is None or now >= next_r):
+    if next_r is None or now >= next_r:
         key_down(game.mem, game.mem_rw, KEY_R)
-        r_up_at, next_r, r_left = now + 0.1, now + R_EVERY, r_left - 1
+        # (it did nothing so often: another window's in front maybe, not for ever - bot/focus.py)
+        r_left -= 1
+        r_up_at, next_r = now + 0.1, now + (R_EVERY if r_left > 0 else R_SELDOM)
 
 
 def release_r(now):
@@ -217,11 +224,6 @@ def release_r(now):
     if r_up_at is not None and now >= r_up_at:
         key_up(game.mem, game.mem_rw, KEY_R)
         r_up_at = None
-
-
-def passed_ever(name):
-    """Did any version of the bot pass this level?"""
-    return any(history.of(name, bot)["passed"] for bot in history.bots)
 
 
 def played(name):
@@ -236,32 +238,34 @@ def restart_why(eyes, text, now):
     run = tries.run
     if run is None or tries.now is None:
         return None
-    if tries.now.floor != eyes.scene or eyes.scene in no_restart:
+    if tries.now.floor != eyes.scene or now < no_restart.get(eyes.scene, (0, 0))[1]:
         return None
     if level is None and not (tries.now.left or tries.now.kills):
         # the flat, the shop: nobody was ever here. Its menu has no "Zacznij od nowa", the same steps end on "Wyjdź"
         # (the log of Dec 31: out in the main menu, and the test sat there)
         return None
     name = level["name"] if level is not None else run.floors[0]
-    if level is not None and not level["ends"] and passed_ever(name):
-        # passed, and by no car: the tutorial, it ends by itself (no "again" in its menu)
-        return None
     fought = run.kills or tries.now.kills  # (not your flat, the shop)
     # nothing happens: from the start again, nobody sits by the test. With nobody left too (the logs, level 8: 268 s by
     # the way out, till the player walked him there), and with all the tries done, on the way to the next level
     stuck = (tries.now.left or fought) and (
         tries.idle(now) > STUCK_FOR or now - tries.now.start > FLOOR_MOST
     )
-    stuck = stuck or (cached.get("vain") or (None, 0))[1] >= VAIN_MOST
+    floor, deaths = cached.get("vain") or (None, 0)
+    deaths = deaths if floor == eyes.scene else 0
+    stuck = stuck or deaths >= max(VAIN_MOST, escapes.learning(eyes.scene))
     # (core/tries.py SETTLE: gone a moment ago, it doesn't know yet what that was)
     sure = tries.gone is None
     stuck = stuck and sure
     if played(name) >= goal:
         return "stuck" if stuck else None
+    done = eyes.car is not None and text.startswith(CAR_TEXT)
     if level is not None and not run.whole:
         # dead on a later floor, or the bot was started in the middle: R only starts this floor again
+        if deaths and not done and deaths < escapes.learning(eyes.scene):
+            # (by the police: a try from here takes 8 s, one from the level's start 3 minutes)
+            return None
         return "again" if sure else None
-    done = eyes.car is not None and text.startswith(CAR_TEXT)
     if done and fought and levels.ends(eyes.scene) is not False:
         if car_since < 0:
             car_since = now
@@ -311,10 +315,9 @@ def step(eyes, now, there):
     if menu.result == "again":
         again_at = now
         tries.fresh(now)
-    elif menu.result == "not here" or (
-        menu.result == "off" and len(no_restart | {menu.scene}) < OFF_AFTER
-    ):
-        no_restart.add(menu.scene)
+    elif menu.result in ("not here", "off"):
+        times = no_restart.get(menu.scene, (0, 0))[0] + 1
+        no_restart[menu.scene] = times, now + RETRY_MENU * times
         say("TEST: this floor's menu doesn't start the level again - I play on")
     else:
         off, hands_off = True, menu.result == "lost"

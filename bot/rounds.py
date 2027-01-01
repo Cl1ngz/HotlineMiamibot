@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import patrol
+
 # {floor: [{"born": [s, ...], "way": [[x, y], ...]}]}: a way they walk, a spot every EVERY s, and when one starts on it,
 # from the first look at the police there on
 FILE = "rounds.json"
@@ -26,6 +28,10 @@ CLOCK_STEP = 0.12  # s: less isn't worth a new plan
 STARTS_BY = 3  # steps: he sets out at the same time
 LONG = 2.5  # s: a shorter look at him teaches nothing
 RUNS = 135  # px/s: nobody's round, he's after you
+# px/s: he walks in at 120, then goes at 60. Standing, or fast again: he saw you, the rest isn't his round (the logs of
+# Dec 29: a round that ended in the middle of the way out, "he stands there" - 133 tries of 133 dead on Dec 31)
+WALKS, HURRIES, STANDS = 75, 90, 20
+TURNS_BACK = 6  # steps: where he was so long ago - on his round he never turns back
 ON = 25.0  # s: a round goes on so long: from the spot he comes back to
 
 
@@ -77,8 +83,9 @@ def save():
     os.replace(FILE + ".new", FILE)
 
 
-def goes_on(way):
-    """The way, and on from its end: as it went on the last time he was there - else he stands."""
+def goes_on(way, rows=None):
+    """The way, and on from its end: as it went on the last time he was there, else with his hand on the wall - else he
+    stands."""
     way = np.array(way, dtype=float)
     many = int(ON / EVERY)
     if len(way) > 30:
@@ -86,19 +93,39 @@ def goes_on(way):
         if ends.min() < SAME:
             loop = way[int(ends.argmin()) + 4 :]
             way = np.concatenate([way] + [loop] * (many // len(loop) + 1))[:many]
+    if len(way) < many and rows is not None and len(rows):
+        way = by_the_wall(way, rows, many)
     if len(way) < many:
         way = np.concatenate([way, np.repeat(way[-1:], many - len(way), axis=0)])
     return way
 
 
-def start(floor, since):
-    """A raid begins here."""
+def by_the_wall(way, rows, many):
+    """The way, `many` steps long: from its last straight bit on with the same hand on the wall."""
+    spots = [tuple(spot) for spot in way.tolist()]
+    hand = patrol.hand_of(rows, spots)
+    if hand is None:
+        return way
+    for end in range(len(spots) - 1, max(3, len(spots) - 10), -1):
+        (ax, ay), (x, y) = spots[end - 3], spots[end]
+        to = patrol.way_of(ax, ay, x, y, 8)
+        if to is None:
+            continue
+        # (from that bit's start, he may be round the corner already - and on from where we saw him last)
+        on = np.array(patrol.by_hand(rows, ax, ay, to, hand, many), dtype=float)
+        last = int(np.hypot(*(on[: len(spots) - end + 8] - way[-1]).T).argmin())
+        return np.concatenate([way, on[last + 1 :]])[:many]
+    return way
+
+
+def start(floor, since, rows=None):
+    """A raid begins here. rows: the walls, a row each."""
     state.__init__()
     state.floor, state.since = floor, since
     if known is None:
         load()
     for one in known.get(floor, []):
-        way = goes_on(one["way"])
+        way = goes_on(one["way"], rows)
         state.walkers += [Walker(born, way) for born in one["born"]]
 
 
@@ -198,8 +225,11 @@ def keep():
         t, x, y = np.array(seen, dtype=float).T
         grid = np.arange(t[0], t[-1], EVERY)
         way = np.stack([np.interp(grid, t, x), np.interp(grid, t, y)], axis=1)
+        way = way[: on_round(way)]
+        if len(way) * EVERY < LONG or np.ptp(way, axis=0).max() < 20:
+            continue
         fast = np.hypot(*(way[5:] - way[:-5]).T) / (5 * EVERY)
-        if fast.max() > RUNS or np.ptp(way, axis=0).max() < 20:
+        if fast.max() > RUNS:
             continue
         new |= learn(rounds, float(grid[0]), way)
     if new:
@@ -207,6 +237,18 @@ def keep():
     elif not rounds:
         del known[state.floor]
     state.floor = None
+
+
+def on_round(way):
+    """How many of these steps he walked his round, before he saw you."""
+    slow, by = False, 3
+    for i, went in enumerate(np.hypot(*(way[by:] - way[:-by]).T) / (by * EVERY)):
+        if went < STANDS or slow and went > HURRIES:
+            return i
+        if i > TURNS_BACK and math.dist(way[i], way[i - TURNS_BACK]) < SAME:
+            return i - TURNS_BACK
+        slow = slow or went < WALKS
+    return len(way)
 
 
 def learn(rounds, born, way):
