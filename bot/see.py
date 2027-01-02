@@ -677,11 +677,16 @@ def forget_ammo():
 def lock_behind(eyes):
     """In by a plank that lets you in and never out (core/walls.py ONE_WAY): from now on all of them on this floor are
     walls - once you're off it (from inside its cells there's no way anywhere). The logs, level 7: the hiding spot was
-    back outside, two real front doors pushed from inside and saved as fake - round and round the house."""
+    back outside, two real front doors pushed from inside and saved as fake - round and round the house. A step back
+    over it while you're still in the doorway: out again, the way in is there (the log of Jan 1, level 10: 3 px past it
+    and back, "shut in" in the street - round the house to doors that never open, the front door two steps away).
+    """
     if math.dist(eyes.last_you, eyes.you) < THROUGH_STEP and any(
         went_through(eyes.last_you, eyes.you, box) for box in eyes.one_way
     ):
-        eyes.came_in = True
+        eyes.came_in = not eyes.came_in
+        if not eyes.came_in and eyes.locked:
+            eyes.locked, eyes.next_walls = [], 0
     if (
         eyes.came_in
         and eyes.locked != eyes.one_way

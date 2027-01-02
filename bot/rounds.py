@@ -19,6 +19,8 @@ FILE = "rounds.json"
 EVERY = 0.1
 SAME = 12  # px: the same way
 ON_IT = 26  # px: he is where his round says
+# ...s: held up by a hit or two he walks on so late, px a step of it counts against it
+HELD_UP, BEHIND_COSTS = 2.0, 0.5
 OFF_FOR = 0.4  # s: not there so long: he left it (after you)
 CLOCK_OFF = 1.2  # s: our clock can be this wrong (the first of them seen late)
 # ...and after a try that began with them in already: 2 s and more (the log of Dec 30, 5 tries of 9: taken for five new
@@ -118,15 +120,19 @@ def by_the_wall(way, rows, many):
     return way
 
 
-def start(floor, since, rows=None):
-    """A raid begins here. rows: the walls, a row each."""
-    state.__init__()
-    state.floor, state.since = floor, since
+def walkers_of(floor, rows=None):
+    """[Walker] the rounds we know there. rows: the walls, a row each."""
     if known is None:
         load()
-    for one in known.get(floor, []):
-        way = goes_on(one["way"], rows)
-        state.walkers += [Walker(born, way) for born in one["born"]]
+    ways = [(one, goes_on(one["way"], rows)) for one in known.get(floor, [])]
+    return [Walker(born, way) for one, way in ways for born in one["born"]]
+
+
+def start(floor, since, rows=None):
+    """A raid begins here."""
+    state.__init__()
+    state.floor, state.since = floor, since
+    state.walkers = walkers_of(floor, rows)
 
 
 def watch(men, now):
@@ -202,6 +208,32 @@ def clock_off(men, late):
     if best == 1 and len(fits) > 1:
         return None
     return off * EVERY
+
+
+def on_them(men, walkers, late):
+    """{card: (which of `walkers` he is, s he's late on his round)}: a hit holds them up, then they walk on. The ones on
+    nobody's way aren't in there."""
+    now, off = round(late / EVERY), int(HELD_UP / EVERY)
+    table = np.full((len(walkers), off + 2, 2), np.inf)
+    for row, walker in zip(table, walkers):
+        # (one step early ... HELD_UP late)
+        at = np.arange(now + 1, now - off - 1, -1) - round(walker.born / EVERY)
+        there = (at >= 0) & (at < len(walker.way))
+        row[there] = walker.way[at[there]]
+    fits = []
+    for card, xy in men.items():
+        far = np.hypot(*np.moveaxis(table - xy, -1, 0))
+        far[far > ON_IT] = np.inf
+        far += np.abs(np.arange(-1, off + 1)) * BEHIND_COSTS
+        for n in np.flatnonzero(np.isfinite(far.min(axis=1, initial=np.inf))):
+            k = int(far[n].argmin())
+            fits.append((float(far[n, k]), card, int(n), (k - 1) * EVERY))
+    found, taken = {}, set()
+    for _, card, n, held_up in sorted(fits, key=lambda fit: fit[0]):
+        if card not in found and n not in taken:
+            found[card] = n, held_up
+            taken.add(n)
+    return found
 
 
 def off_round(late):

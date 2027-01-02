@@ -59,6 +59,7 @@ class State:
 
 state = State()
 leave = {"scene": None, "to": None, "till": -math.inf, "tries": 0}
+forgiven = set()  # {(floor, "fake" door)}: forgotten once already (shut_in)
 
 
 @dataclass
@@ -170,38 +171,28 @@ def closest(eyes, blocked=None, most=MOST_STEPS):
 
 
 def shut_in(eyes, legs):
-    """No way to anybody: because of a "fake" door, cells we only bumped into, or learned solid round here? Then
+    """No way to anybody: because of cells we only bumped into, learned solid round here, or a "fake" door? Then
     they're wrong - forgotten -> True. (the logs: 55 minutes between 7 such cells, level 7's elevator)
     """
     if closest(eyes, most=ALL_ROUND) is not None:
         # (a long way round is a way too - the log of Dec 31, level 10: round the house to its back, two doors there that
         # never open "aren't fake", pushed at them for 4 minutes)
         return False
-    fakes = game.fake_doors.get(eyes.scene, [])
+    fakes = [
+        box
+        for box in game.fake_doors.get(eyes.scene, [])
+        if (eyes.scene, tuple(box)) not in forgiven
+    ]
     behind = set(blocked_cells([tuple(box) for box in fakes]))
-    if fakes and closest(eyes, (eyes.blocked | eyes.learned) - behind):
-        # (the logs, level 8: the front door in doors.json, 70 s in the street)
-        print(f"\nTHE DOORS at {fakes} aren't fake - no other way to anybody")
-        game.fake_doors[eyes.scene] = []
-        save_doors(game.fake_doors)
-        eyes.next_walls = 0
-        legs.learned = {
-            c: until for c, until in legs.learned.items() if c not in behind
-        }
-        eyes.learned = set(legs.learned)
-        legs.next_plan = 0
-        return True
     bumps = {cell for cell, until in legs.learned.items() if until != math.inf}
+    near = {
+        tuple(cell)
+        for cell in game.solid.get(eyes.scene, [])
+        if math.dist(middle(tuple(cell)), eyes.you) < SHUT_IN
+    } - eyes.box_blocked
     if bumps and closest(eyes, eyes.blocked | set(legs.learned) - bumps):
         legs.learned = {c: until for c, until in legs.learned.items() if c not in bumps}
-    else:
-        near = {
-            tuple(cell)
-            for cell in game.solid.get(eyes.scene, [])
-            if math.dist(middle(tuple(cell)), eyes.you) < SHUT_IN
-        } - eyes.box_blocked
-        if not near or not closest(eyes, eyes.blocked - near):
-            return False
+    elif near and closest(eyes, eyes.blocked - near):
         game.solid[eyes.scene] = [
             cell for cell in game.solid[eyes.scene] if tuple(cell) not in near
         ]
@@ -210,6 +201,22 @@ def shut_in(eyes, legs):
         eyes.hard_blocked = eyes.hard_blocked - near
         eyes.next_walls = 0
         legs.learned = {}
+    elif fakes and closest(eyes, (eyes.blocked | eyes.learned) - behind):
+        # (the logs, level 8: the front door in doors.json, 70 s in the street. Last of the three, and each door once:
+        # found shut again, it is - the log of Jan 1, level 10: the same two doors of a house, known for days, forgotten
+        # three times, 85 s pushing at one of them)
+        print(f"\nTHE DOORS at {fakes} aren't fake - no other way to anybody")
+        forgiven.update((eyes.scene, tuple(box)) for box in fakes)
+        game.fake_doors[eyes.scene] = [
+            box for box in game.fake_doors[eyes.scene] if box not in fakes
+        ]
+        save_doors(game.fake_doors)
+        eyes.next_walls = 0
+        legs.learned = {
+            c: until for c, until in legs.learned.items() if c not in behind
+        }
+    else:
+        return False
     eyes.learned = set(legs.learned)
     legs.next_plan = 0
     return True

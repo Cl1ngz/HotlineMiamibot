@@ -20,8 +20,11 @@ from core.weapons import gun_frame, pictures
 from . import game
 from .config import EMPTY_HANDS, GRAB_REACH, GRAB_SAME, GRAB_STUCK, GUN_RANK
 
-# of the shots at someone this many kill him (the logs, 389 shots of the M16, the shotgun and the Double Barrel)
-HIT = 0.55
+# a round kills this many ("kills" in weapon_names.json, this when it isn't there): one that fires while the button is
+# down spends three or four on a man, the ones past him counted (the logs of Dec 29 - Jan 1: M16 0.21 a round of 9800,
+# Uzi 0.13 of 650, shotgun 0.50 of 1400 - 0.55 for all of them: an Uzi with 7 left was worth more than a full shotgun,
+# taken upstairs, and every try of level 5's second floor began with those 7)
+SPRAY_KILLS, SHOT_KILLS = 0.2, 0.5
 # a gun never held before: full 7 times of 10 (the logs) - this part of its magazine on average
 FRESH = 0.85
 # a gun whose magazine isn't in weapon_names.json
@@ -82,7 +85,13 @@ def kills(frame, shots):
     """How many of them this gun is good for (shots None: never held, not known)."""
     if shots is None:
         shots = FRESH * magazine(frame)
-    return shots * HIT
+    return shots * a_round(frame)
+
+
+def a_round(frame):
+    """How many a round of this gun kills (see SPRAY_KILLS)."""
+    usual = SPRAY_KILLS if magazine(frame) >= RIFLE else SHOT_KILLS
+    return game.names.get(frame, {}).get("kills", usual)
 
 
 def worth(frame, shots, foes):
@@ -243,6 +252,12 @@ def took(eyes, now):
         ):
             return
         new = eyes.pressed_for[2]
+        if game.names.get(new, {}).get("kind") == "gun":
+            # (not a gun: theirs we know, and this one can't be shot - the log of Jan 1, level 4: a blade taken for an
+            # M16 for 58 s, then away from a man with a golf club, dead)
+            if game.names.get(old, {}).get("kind") == "melee":
+                return  # (that one's swing)
+            new = None
     if new == old:
         return
     eyes.held_item = new

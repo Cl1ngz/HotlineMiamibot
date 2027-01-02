@@ -9,6 +9,7 @@ import ctypes
 import math
 import os
 import time
+from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -72,14 +73,15 @@ HURRY, HASTE, SICK = 4.0, 3.0, 1.2
 # awake and nothing in hand - dead after 50 and 62 s. The other eight got a gun at the one asleep before)
 ALARM, ALARM_BARE = 0.005, 0.1
 # nothing in hand (or an empty gun) and nothing lying about to go for: waiting brings nothing, so many times more. With
-# something: a weapon's worth that much more the longer we wait, up to WANTS_MOST times (the log of Dec 25: 27 s and 34 s
-# by a door with an empty shotgun, "stuck", then a throw at the first one by the door and four dead in 5 s)
+# something: a weapon's worth that much more the longer we wait, up to WANTS_MOST times (the log of Dec 25: 27 s and
+# 34 s by a door with an empty shotgun, "stuck", then a throw at the first one by the door and four dead in 5 s)
 BARE_HANDED, WANTS_MOST = 2.0, 4.0
 BLADES = 3.0  # as many times more, nobody with a gun left and a blade in your hand
 # ...only ones left who never come (sitting, behind a counter): waiting brings nothing (the logs of Dec 26: 10-27 s
 # round the corner from the last one, 11 times)
 NOBODY_COMES = 3.0
-# the plan we're on: another one must be this much better (0.001: to and fro in his look, each way out of it "risk 0.00")
+# the plan we're on: another one must be this much better (0.001: to and fro in his look, each way out of it "risk
+# 0.00")
 KEEP = 0.008
 DICE_FOR = 0.6  # s
 KEEP_RISK, KEEPS = (
@@ -88,13 +90,20 @@ KEEP_RISK, KEEPS = (
 )  # ...more when it's dangerous: to and fro is the worst of all
 CALL_BY = 64  # px: a shot to call them, then to a spot this close
 FAR = 620  # px: the ones further don't matter now
-# how surely a shot kills (closer than 45, 110, 180, further): a rifle's round, a shell
-ROUND = (0.66, 0.56, 0.48, 0.35)
-SHELL = (0.85, 0.78, 0.65, 0.55)
-SWING = (0.9, 0.9, 0.9, 0.9)
+# how surely a shot kills (closer than so many px, the last: further): a rifle's round, a shell. Your bullets are born
+# in front of you, a man closer than 32 is hard to hit (six logs, 1400 bursts at all but the fat man: an M16's got him
+# after 0.15 s 60 of 100 times, 0.25 s 82, 0.4 s 88, a shell 78; the duds are core/ahead.c's)
+SURE_TO = (32, 45, 110, 180)
+ROUND = (0.45, 0.7, 0.54, 0.47, 0.4)
+SHELL = (0.78, 0.88, 0.87, 0.82, 0.78)
+SWING = (0.9,) * 5
+AIMED_FROM = 2  # which of them: 45 to 110 px, where most shots are
 ROOTED = 300  # px: the ones behind a counter see this far
+# s from when your hand shows it (the logs: 1900 of 2100 who fell of one)
+SWING_HITS = 0.11
 SPRAYS = 0.075  # s between two rounds with the button held
-# his gun: frames between two shots, degrees to each side, px/s, pellets ("fires" in weapon_names.json) - not there: this
+# his gun: frames between two shots, degrees to each side, px/s, pellets ("fires" in weapon_names.json) - not there:
+# this
 FIRES = (6, 8, 960, 1)
 LATE = 0.035  # s: how long the C part takes, about (the tests; else as long as the last ones took: late())
 TOOK = 0.1  # ...how much the last answer counts in that
@@ -145,9 +154,10 @@ class Kept:
         self.told = {}
         self.fell = {}  # {card: [(when, where)]} of the ones lying, the last 2 LOOKs
         self.job = None  # what's being looked for: (its Future, when asked, its plans)
-        self.looks = (
-            {}
-        )  # {card: [(when, his xy, your xy)]} of the ones on to you with a line, the last FLIES
+        # {card: [(when, his xy, your xy, how likely)]}: what the ones on to you with a line fired in the last FLIES
+        self.looks = {}
+        # {card: (state, reload)} in a gunman's head, the frame before
+        self.triggers = {}
 
 
 # one core for it. (HM1_WAIT, the tests: wait for each answer, and give it LATE later)
@@ -283,26 +293,36 @@ def in_hand(eyes, now=None):
     return BARE, 0, 0.35, SWING
 
 
+def swinging(hands, hand, now):
+    """s the swing that's going on still hits (one who ran into it was "risk 0.99": ready again in 0.4 s)."""
+    if hand not in (BARE, KNIFE):
+        return 0.0
+    pressed = hands.release_at is not None and hands.rest_hand is not None
+    if pressed and hands.ready_at <= now:
+        return SWING_HITS  # (it comes in a frame or two)
+    return max(0.0, SWING_HITS - (now - hands.hit_at))
+
+
 def rounds_short(eyes, state, hand, shots, sure):
     """How much of a kill a round is worth: nothing with enough of them for all who are left, as much as it does from up
     close with hardly any left."""
     men = sum(man.kind != "idle" for man in state.men.values())
     if hand != LOADED or not men:
         return 0.0
-    kills = (shots or 0) * sure[1]
+    kills = (shots or 0) * sure[AIMED_FROM]
     for item in arsenal.items(eyes):
         if item.gun and not item.empty:
             _, many, _, its = weapon_of(item.frame, item.shots)
-            kills += LYING_ABOUT * many * its[1]
+            kills += LYING_ABOUT * many * its[AIMED_FROM]
     guns = sum(man.kind == "gun" and not man.waits for man in state.men.values())
-    kills += guns * IN_HIS_HANDS * HIS_ROUNDS * ROUND[1]
-    return sure[1] * max(0.0, 1 - kills / men)
+    kills += guns * IN_HIS_HANDS * HIS_ROUNDS * ROUND[AIMED_FROM]
+    return sure[AIMED_FROM] * max(0.0, 1 - kills / men)
 
 
 def bleed(eyes, card, far, now):
     """You shot at the fat man (his card) from this far."""
     _, _, gap, sure = in_hand(eyes)
-    likely = sure[0 if far < 45 else 1 if far < 110 else 2 if far < 180 else 3]
+    likely = sure[bisect_right(SURE_TO, far)]
     each = 1.0 if gap < AUTO_GAP else 7.0 if far < 60 else 5.0 if far < 120 else 3.5
     shots = [one for one in eyes.bled.get(card, []) if now - one[0] < BLED_MOST]
     eyes.bled[card] = shots + [(now, likely, each)]
@@ -515,13 +535,21 @@ def watch(eyes, state, you, now):
         if card in eyes.hidden
     }
     for card, man in state.men.items():
-        if (man.kind != "gun" and not man.waits) or not man.open:
+        if man.kind != "gun" and not man.waits:
             continue
-        if man.after is None and not man.armed:
+        odds = FIRED
+        if man.head is not None:
+            # (his trigger's counter starts again: that was a shot. Nothing else is - the logs: "risk 0.44" each time
+            # one only came into the line, for as long as a bullet would have flown)
+            odds = float(shoots(kept.triggers.get(card), man.head))
+            kept.triggers[card] = man.head.state, man.head.reload
+        if not odds or not man.open or man.after is None and not man.armed:
             continue
         looks = kept.looks.setdefault(card, [his_gun(eyes.pictures.get(card))])
-        if len(looks) == 1 or now - looks[-1][0] >= LOOK:
-            looks.append((now, man.xy, you))
+        if odds == 1 or len(looks) == 1 or now - looks[-1][0] >= LOOK:
+            looks.append((now, man.xy, you, odds))
+    for card in set(kept.triggers) - set(state.men):
+        del kept.triggers[card]
     for card, looks in list(kept.looks.items()):
         while len(looks) > 1 and now - looks[1][0] > FLIES:
             del looks[1]
@@ -529,14 +557,22 @@ def watch(eyes, state, you, now):
             del kept.looks[card]
 
 
+def shoots(was, head):
+    """Did his gun go off since the frame before? was: (state, reload) in his head then."""
+    at_it = (heads.CHARGES, heads.AIMS)
+    if was is None or was[0] not in at_it or head.state not in at_it:
+        return False
+    return None not in (was[1], head.reload) and head.reload > was[1] + 1
+
+
 def in_the_air(now):
     """The C array of what he may have fired in the last moments, and its size."""
     out = []
     for (_, side, fast, pellets), *looks in kept.looks.values():
-        for when, xy, you in looks:
+        for when, xy, you, odds in looks:
             left = math.dist(xy, you) / fast - (now - when)
             if left > 0:
-                out.append((*xy, *you, left, FIRED, side, pellets))
+                out.append((*xy, *you, left, odds, side, pellets))
     out = sorted(out, key=lambda one: one[4])[:12]
     return (ahead.Bullet * max(1, len(out)))(*out), len(out)
 
@@ -560,14 +596,19 @@ def answer(eyes, now, wait=False):
     who = cards[who] if what in (HIT, SIT, THROW) else who if what == TAKE else None
     kept.last = (what, who, (x, y), mode)
     if what != GO:
-        # up to him, up to it: what comes after that's another plan. (Not there in it yet: all of it - a way that first goes
-        # round, further from it, was cut to where you stand: the logs, "WAITING a moment" for 10-30 s, 9 times)
+        # up to him, up to it: what comes after that's another plan. (Not there in it yet: all of it - a way that
+        # first goes round, further from it, was cut to where you stand: the logs, "WAITING a moment" for 10-30 s, 9
+        # times)
         # ...a swing reaches him sooner: what comes after it is the way back (the simulator: in the door, a step in and
         # a step back for a second, the other gunman looking on)
         far = [math.dist(spot, (x, y)) for spot in way]
         if min(far) < (SWUNG_FROM if what == HIT else BY_IT):
             enough = SWUNG_FROM if what == HIT else min(far)
             way = way[: next(i for i, one in enumerate(far) if one <= enough) + 1]
+            if what == HIT:
+                # (...and up to him till it comes: 41 px away the way ended where you stood, back to it, a step on,
+                # back - to and fro in his line for half a second, till he shot)
+                way.append((x, y))
     kept.told = {"value": row.value, "risk": row.risk, "kills": row.kills}
     text = f"risk {row.risk:.2f}, kills {row.kills:.1f}"
     return when, row.risk, (WHAT[what], who), way, text, mode
@@ -647,7 +688,8 @@ def ask(eyes, hands, you, now, state, foresee, toward, calls=False):
         ready=max(0.0, hands.ready_at - now - late()),
         can_take=max(0.0, max(hands.next_grab, hands.ready_at) - now),
         gap=gap,
-        sure=(ctypes.c_float * 4)(*sure),
+        swings=swinging(hands, hand, now),
+        sure=(ctypes.c_float * 5)(*sure),
         nmen=len(cards),
         nbullets=flying,
         men=men,
@@ -685,8 +727,9 @@ def ask(eyes, hands, you, now, state, foresee, toward, calls=False):
         x, y = arsenal.stand(eyes, one.xy)
         for mode in (STAYS, HIDES):
             plans.append((TAKE, one.xy, x, y, mode, LIKES, weapon))
+    # (standing right here and the one we're on are always among them)
+    plans.append((GO, 0, *you, STAYS, 0.0, None))
     if kept.last is not None and kept.last[0] == GO:
-        # (the one we're on is always among them)
         plans.append((GO, 0, *kept.last[2], kept.last[3], 0.0, None))
     for x, y in ahead.cells(world):
         for mode in modes:
@@ -700,7 +743,7 @@ def ask(eyes, hands, you, now, state, foresee, toward, calls=False):
         row.hand = hand
         if weapon is not None:
             row.hand, row.shots, row.gap = weapon[0], weapon[1] or 0, weapon[2]
-            row.sure = (ctypes.c_float * 4)(*weapon[3])
+            row.sure = (ctypes.c_float * 5)(*weapon[3])
         if kept.last is not None and same(kept.last, what, who, cards, x, y, mode):
             row.bonus += KEEP + min(KEEPS, KEEP_RISK * kept.told.get("risk", 0.0))
     # (all C reads must stay alive till it's done)

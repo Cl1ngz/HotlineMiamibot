@@ -41,6 +41,8 @@ def share(plan, eyes, legs):
         # for tools/blackbox.py: which of them the bot thinks see you, the floor's name, the cells it bumped into
         "seen_by": list(eyes.gunmen),
         "scene": eyes.scene,
+        # ...this try of it, how many still stand: a kill (tools/score.py)
+        "left": [round(eyes.arrived_at, 2), len(eyes.hidden)],
         "learned": sorted(eyes.learned),
         # the danger map: the cells a gunman sees (16 x 16, core/path.py)
         "fire": list(eyes.fire),

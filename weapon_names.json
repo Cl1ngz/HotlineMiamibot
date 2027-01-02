@@ -3,6 +3,7 @@
     "name": "M16",
     "fires": [5, 6, 960, 1],
     "kind": "gun",
+    "kills": 0.21,
     "hand": "0x39",
     "fire": "0x28",
     "ammo": 24,
@@ -12,6 +13,7 @@
     "name": "Shotgun",
     "fires": [60, 12, 840, 6],
     "kind": "gun",
+    "kills": 0.5,
     "hand": "0x40",
     "fire": "0x29",
     "range": 200,
@@ -51,6 +53,7 @@
     "name": "Double Barrel",
     "fires": [15, 20, 780, 6],
     "kind": "gun",
+    "kills": 0.3,
     "hand": ["0x64", "0x14a"],
     "fire": ["0x5f", "0x60", "0x150", "0x151"],
     "range": 200,
@@ -61,6 +64,7 @@
     "name": "Silenced Pistol",
     "fires": [10, 6, 960, 1],
     "kind": "gun",
+    "kills": 0.5,
     "hand": "0x89",
     "fire": "0x8b",
     "ammo": 13,
@@ -76,6 +80,7 @@
     "name": "Uzi",
     "fires": [4, 10, 960, 1],
     "kind": "gun",
+    "kills": 0.13,
     "hand": "0xb1",
     "fire": "0xb2",
     "ammo": 30,
@@ -86,6 +91,7 @@
   "10": {
     "name": "Magnum",
     "kind": "gun",
+    "kills": 0.5,
     "hand": "0xaf",
     "fire": "0xb0",
     "ammo": 6
@@ -178,5 +184,23 @@
   "34": {
     "name": "Throwing Knife",
     "kind": "throw"
+  },
+  "301": {
+    "name": "Blade 0x12d",
+    "kind": "melee",
+    "hand": ["0x12D", "0x12E"],
+    "rank": 4
+  },
+  "1292": {
+    "name": "Blade 0x50c",
+    "kind": "melee",
+    "hand": "0x50C",
+    "rank": 4
+  },
+  "1411": {
+    "name": "Blade 0x583",
+    "kind": "melee",
+    "hand": "0x583",
+    "rank": 4
   }
 }

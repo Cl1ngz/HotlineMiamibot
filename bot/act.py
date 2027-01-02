@@ -49,6 +49,12 @@ READY = {
     0x50D: 0.35,  # machete (swings 0x502 every ~0.3 s)
     0xF: 0.40,  # lead pipe
     0x16C: 0.35,  # the briefcase (one swing 0.27 s)
+    # blades we know by the hand only, no frame on the floor for them yet (weapon_names.json 301, 1292, 1411): all
+    # 19 swings of them in the logs killed
+    0x12D: 0.35,
+    0x12E: 0.35,
+    0x50C: 0.60,
+    0x583: 0.25,
     0x39: 0.13,  # M16 (a click = one bullet)
     0xB1: 0.13,  # Uzi (as the M16 - its fire picture shows as short)
     0xAF: 0.20,  # Magnum (its fire picture stays 0.06-0.12 s, a Double Barrel's 0.13-0.17)
@@ -57,6 +63,9 @@ READY = {
     0x64: 0.20,  # Double Barrel
     0x14A: 0.20,  # Double Barrel too (its other hand picture, fires 0x150 / 0x151)
 }
+# off the one you sat on: your hands do nothing for so long (the logs: 0 of 254 presses, the first punches at 0.5 - one
+# who ran at the bot then got him, the button down for 0.15 s)
+SAT = 0.47
 READY_UNKNOWN = 0.45  # a weapon not measured yet = the slowest one
 SWING_WAIT = 0.6  # hold LMB this long at most for a swing - none came (a dialogue?): let go anyway
 GUN_WAIT = 0.3  # a loaded gun fires 0.03-0.13 s after the press - no fire picture by then = it's empty
@@ -198,6 +207,7 @@ def off_him(hands, now):
     hands.sat = False
     hands.mounted_until = 0.0
     hands.up_at = now
+    hands.ready_at = max(hands.ready_at, now + SAT)
     if hands.release_at is not None and hands.rest_hand is None:
         release_left(game.mem, game.mem_rw)
         hands.release_at = None

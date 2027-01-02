@@ -65,6 +65,9 @@ IN_LINE = 0.35  # s in a gunman's line are free, nearly, then this risk a second
 IN_LINE_RISK = 0.35
 # --- where from
 FETCH_BARE, FETCH_GUN, BY_THE_WAY, FOR_THE_STAIRS = 60, 40, 10, 45  # steps (CELL)
+# the floor clear: this many kills more on the next floor, and a step costs this many (nobody's after you, and every try
+# of it starts with that gun)
+STAIRS_GAIN, STAIRS_COST = 0.5, 0.02
 CHARGES, DOG_RUNS, RUNS = 180, 290, 100  # px/s
 # as few rounds in your gun: a full one at your feet with them after you too
 LAST_ONES = 3
@@ -333,14 +336,14 @@ def for_the_stairs(eyes, what, frame, shots, lying):
     found = []
     for item in lying:
         value = arsenal.worth(item.frame, item.shots, 0)
-        if value < mine + arsenal.SWAP_GAIN or item.steps > FOR_THE_STAIRS:
+        more = value - STAIRS_COST * item.steps - mine
+        if more < STAIRS_GAIN or item.steps > FOR_THE_STAIRS:
             continue
         if arsenal.swapped_enough(eyes, item.xy) and what not in ("bare", "empty"):
             continue
         # (the most kills, not the nearest: nobody hurries you)
-        score = -value + arsenal.WALK_COST * item.steps
         found.append(
-            Want(item, eta(item), score, 0.0, False, "the floor's clear: for the next")
+            Want(item, eta(item), -more, 0.0, False, "the floor's clear: for the next")
         )
     return found
 

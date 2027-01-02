@@ -94,7 +94,8 @@ typedef struct {
     int32_t hand, shots;
     float ready, can_take; /* s till the weapon's ready, till the right button takes something */
     float gap;             /* s between two shots (swings) */
-    float sure[4];         /* a shot kills: closer than 45, 110, 180, further */
+    float swings;          /* s the swing that's going on still hits */
+    float sure[5];         /* a shot kills: closer than 32, 45, 110, 180, further */
     int32_t nmen, nbullets;
     const Man *men;
     const Bullet *bullets;
@@ -116,7 +117,7 @@ typedef struct {
     float x, y; /* where to (GO, TAKE) */
     float bonus;
     int32_t hand, shots; /* TAKE: what it is */
-    float gap, sure[4];
+    float gap, sure[5];
     /* the answer */
     float value, risk, kills;
     int32_t tries;
@@ -371,6 +372,9 @@ static inline float turned(float a, float b) { /* how far a is from b, -pi to pi
 #define HIS_REACH 22.0f
 #define PRESSED 0.035f /* s: the weapon's ready, the press gets there 2 frames later */
 #define SWING 36.0f
+#define DUDS 0.06f     /* so many bursts are duds (the logs: 1500 of them at all but the fat man, 0.7 s on and nobody down) */
+#define DUD_FOR 0.6f   /* s */
+#define SAT 0.47f      /* s: off the one you sat on your fists do nothing (the logs: 0 of 254 presses) */
 #define THROWS 95.0f
 #define THROWN_NEAR 0.9f /* ...from closer than 30 px, a fist after it: 12 of 12 down in the logs */
 #define GUN_GONE 0.02f /* a loaded gun thrown: it lies over there now */
@@ -382,7 +386,8 @@ static inline float turned(float a, float b) { /* how far a is from b, -pi to pi
 #define SPEEDS_UP 1800.0f
 #define SLOWS_DOWN 3200.0f
 #define HEARS 300.0f
-#define COMES 0.18f
+#define COMES 0.24f /* ...so likely one comes to a shot, each for himself (the log of Jan 1, their states read: 440 of 1870 */
+#define DOGS_COME 0.48f /* ...rounds of men, 64 of 124 of dogs: the first as well as the third) */
 #define SITS_AFAR 0.05f /* a sitter further off than he minds: up so often in a second of his line */
 #define WAKES 0.12f /* s: a sleeper from his first move till he's up and at you */
 #define LAG 0.05f /* from him in line to your shot: the aim, the press, 1-5 frames till it goes (the logs: 0.17 s in the middle
@@ -422,6 +427,8 @@ typedef struct {
     int glass, blind, out; /* (glass between; he doesn't mind you, this time) */
     int sharp; /* (a shot since his last look: one who stands sees 300 px at the next) */
     float to_x, to_y;
+    float luck_till; /* ...and these rounds at him: duds? */
+    int dud;
     int arms, bare; /* (up, his hands empty: he's on his way to what lies there) */
     float arms_x, arms_y;
 } Now; /* one of them in this try */
@@ -486,7 +493,7 @@ static int by_weapon(const World *w, const You *you) {
 
 /* how surely a shot of yours from so far kills him */
 static inline float kills_at(const float *sure, float far) {
-    float p = sure[far < 45 ? 0 : far < 110 ? 1 : far < 180 ? 2 : 3];
+    float p = sure[far < 32 ? 0 : far < 45 ? 1 : far < 110 ? 2 : far < 180 ? 3 : 4];
     if (far < MUZZLE) p = far < 20 ? 0.02f : 0.15f;
     if (far > 260) p *= 0.6f;
     return p;
@@ -522,7 +529,7 @@ static void noise(const World *w, const You *you, Now *now, Dice *d) {
         if (n->state != CALM || m->deaf || n->kind > DOG || n->hears_in >= 0) continue;
         float dx = n->x - you->x, dy = n->y - you->y, far2 = dx * dx + dy * dy;
         if (far2 > HEARS * HEARS || f[cell_at(w, n->x, n->y)] == NOWAY) continue;
-        if (roll(d) > COMES) continue;
+        if (roll(d) > (n->kind == DOG ? DOGS_COME : COMES)) continue;
         n->hears_in = till_heard(roll(d));
         n->to_x = you->x + 128.0f * (roll(d) - 0.5f);
         n->to_y = you->y + 128.0f * (roll(d) - 0.5f);
@@ -626,7 +633,7 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
     Now now[MEN];
     int nmen = w->nmen;
     You you = {.x = w->x, .y = w->y, .vx = w->vx, .vy = w->vy, .life = 1, .ready = w->ready, .can_take = w->can_take,
-               .hand = w->hand, .shots = w->shots, .gap = w->gap, .sure = w->sure};
+               .hand = w->hand, .shots = w->shots, .gap = w->gap, .sure = w->sure, .swings = w->swings, .missed = -1};
     for (int i = 0; i < nmen; i++) {
         const Man *m = w->men + i;
         Now *n = now + i;
@@ -706,6 +713,7 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
                 }
                 target_down = -1;
                 phase = GO, field = hide, hot = 1;
+                you.ready = fmaxf(you.ready, SAT);
             }
         } else if (t < late) {
             want_x = you.vx, want_y = you.vy; /* (the keys of the plan before) */
@@ -912,6 +920,9 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
                     float dx = n->x - you.x, dy = n->y - you.y, far = sqrtf(dx * dx + dy * dy);
                     float sure = kills_at(you.sure, far);
                     if (w->men[shoot_at].nduds) sure *= gets_there(w->men + shoot_at, n, you.x, you.y);
+                    /* (some bursts go by him, all of it) */
+                    if (t >= n->luck_till) n->luck_till = t + DUD_FOR, n->dud = roll(&d) < DUDS;
+                    if (n->dud) sure *= 0.1f;
                     if (n->state != CHARGES) value -= you.life * w->round_worth;
                     you.shots--;
                     you.ready = you.gap;
@@ -1215,6 +1226,7 @@ static float play(const World *w, const Plan *p, const uint16_t *way_to, const u
 #define THREADS 8
 typedef struct {
     const World *w;
+    const Plan *first; /* of all */
     Plan **order;
     const uint16_t *hide;
     int left, tries, round;
@@ -1227,13 +1239,19 @@ static const uint16_t *way_of(const World *w, const Plan *p) {
     return field_to(w, cell_at(w, p->x, p->y));
 }
 
+#define ENOUGH 30 /* tries */
+#define GROUPS 16 /* ...of plans with the same dice: every other dice is other ways of theirs to work out, too */
 static void *tries_some(void *all) {
     Round *r = all;
     for (int i; (i = atomic_fetch_add(&r->next, 1)) < r->left;) {
         Plan *p = r->order[i];
         const uint16_t *field = way_of(r->w, p);
         float sum = 0, risk = 0, kills = 0;
-        for (int k = 0; k < r->tries; k++) sum += play(r->w, p, field, r->hide, r->w->seed + 977 * r->round + k, r->horizon, &risk, &kills);
+        /* (few tries: not the same dice for all. Four lucky ones let every way into a room full of guns through, and no safe one
+         * got to the last round - "risk 0.58", the one to stay out of there had 0.00. Many tries: the same dice, the closest
+         * comparison) */
+        uint32_t dice = r->w->seed + 977 * r->round + (r->tries < ENOUGH ? 7919u * (uint32_t)((p - r->first) % GROUPS) : 0);
+        for (int k = 0; k < r->tries; k++) sum += play(r->w, p, field, r->hide, dice + k, r->horizon, &risk, &kills);
         p->value = sum / r->tries + (p->what == TAKE ? 0 : p->bonus);
         p->risk = risk / r->tries, p->kills = kills / r->tries, p->tries = r->tries;
     }
@@ -1288,7 +1306,7 @@ int32_t ahead_choose(const World *w, Plan *plans, int32_t count, const int32_t *
         int most = rounds[3 * r], tries = rounds[3 * r + 1];
         float horizon = w->horizon * rounds[3 * r + 2] / 100.0f;
         if (left > most) left = most;
-        Round round = {.w = w, .order = order, .hide = hide, .left = left, .tries = tries, .round = r, .horizon = horizon};
+        Round round = {.w = w, .order = order, .hide = hide, .first = plans, .left = left, .tries = tries, .round = r, .horizon = horizon};
         pthread_t others[THREADS];
         int started = 0;
         while (started < w->threads - 1 && started < THREADS && started < left - 1 && !pthread_create(others + started, NULL, tries_some, &round)) started++;
@@ -1399,7 +1417,7 @@ void ahead_ready(const World *w) {
 }
 
 /* the sizes of what core/ahead.py hands over, and the number of these rules: an older ahead.ready isn't it */
-#define RULES 105
+#define RULES 109
 int32_t ahead_size(int32_t what) {
     const int32_t sizes[] = {sizeof(World), sizeof(Man), sizeof(Plan), sizeof(Bullet), RULES};
     return sizes[what];

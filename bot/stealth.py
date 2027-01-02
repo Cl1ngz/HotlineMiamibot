@@ -120,9 +120,9 @@ QUIET = 4.0  # s without a shot of yours
 # a shot: this risk, this much more for every other one who hears it
 LOUD = 0.05
 LOUD_EACH = 0.02
-# your shot: (closer than, so likely) one of them comes to it, each for himself (4 logs, his own state read: 174 of 945,
-# one of 360 further than 300) - so long after it at the latest
-COMES_BY, HEARING = ((300, 0.18),), 1.5
+# your shot: one of them closer than this comes to it so likely, a dog, each for himself (the log of Jan 1, their
+# states read: 440 of 1870 rounds, 64 of 124) - so long after it at the latest
+HEARD_FROM, COMES_TO_IT, DOG_COMES, HEARING = 300, 0.24, 0.48, 1.5
 # nothing safe to do for this long, a loaded gun in hand: a shot - some of them come to see, one by one, and we
 # wait at our corner (the logs: 19 of them fell for one death of ours, going in to them 10). CALLS from one spot,
 # not with less than CALL_LEAST rounds
@@ -533,7 +533,7 @@ def kind_of(eyes, card):
 
 
 def hear(you, now):
-    """Your shot: each one near who doesn't know of you yet may come and see (see COMES_BY)."""
+    """Your shot: each one near who doesn't know of you yet may come and see (see COMES_TO_IT)."""
     for man in state.men.values():
         if (
             man.after is not None
@@ -542,10 +542,9 @@ def hear(you, now):
             or man.deaf
         ):
             continue
-        far = math.dist(man.xy, you)
-        part = next((part for most, part in COMES_BY if far < most), 0.0)
-        if not part:
+        if math.dist(man.xy, you) >= HEARD_FROM:
             continue
+        part = DOG_COMES if man.kind == "dog" else COMES_TO_IT
         # (one shot after the other: each may bring him)
         before = man.comes if man.heard is not None and now - man.heard < 0.2 else 0.0
         man.comes = 1 - (1 - before) * (1 - part)
@@ -1983,7 +1982,10 @@ def to_goal(eyes, you, automatic):
         ):
             return Plan(stand=True, steer=set(), force=True, text="A SHOT, " + text)
         if far < 46 and man.line and what == "hit":
-            return Plan(goal=man.xy, close_enough=16, text=text)
+            # (the shortest way: the legs' own one goes round what a gunman sees - 41 px from him the bot turned back,
+            # came again, turned back, in his line for half a second till he shot)
+            up = find_path(you, man.xy, eyes.blocked, area=eyes.area)[1:] or [man.xy]
+            return Plan(goal=man.xy, close_enough=16, sneak=True, way=up, text=text)
         if len(way) <= 2 and not man.line and math.dist(way[-1], you) < CELL:
             state.stood = state.stood or state.at
             if state.at - state.stood > STOOD:

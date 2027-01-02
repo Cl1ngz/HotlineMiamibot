@@ -125,7 +125,8 @@ class World(Structure):
         ("ready", c_float),
         ("can_take", c_float),
         ("gap", c_float),
-        ("sure", c_float * 4),
+        ("swings", c_float),
+        ("sure", c_float * 5),
         ("nmen", c_int32),
         ("nbullets", c_int32),
         ("men", POINTER(Man)),
@@ -157,7 +158,7 @@ class Plan(Structure):
         ("hand", c_int32),
         ("shots", c_int32),
         ("gap", c_float),
-        ("sure", c_float * 4),
+        ("sure", c_float * 5),
         ("value", c_float),
         ("risk", c_float),
         ("kills", c_float),
@@ -165,7 +166,7 @@ class Plan(Structure):
     ]
 
 
-SPOT, SPOTS, RULES = 1 / 15, 21, 105  # (as in core/ahead.c)
+SPOT, SPOTS, RULES = 1 / 15, 21, 109  # (as in core/ahead.c)
 
 
 def build(name="ahead"):
